@@ -189,7 +189,7 @@ export default function SupplierDebt({ currentUser, projects, showToast }) {
                 const newSuppliers = [...suppliers, newName];
                 setSuppliers(newSuppliers);
                 setSelectedSupplier(newName);
-                localStorage.setItem('supplier_list', JSON.stringify(newSuppliers));
+                try { localStorage.setItem('supplier_list', JSON.stringify(newSuppliers)); } catch(e) {}
             } else {
                 setSelectedSupplier(newName);
             }
@@ -290,7 +290,7 @@ export default function SupplierDebt({ currentUser, projects, showToast }) {
             p[field] = value;
             paymentsAll[selectedSupplier][id] = p;
             
-            localStorage.setItem('supplier_debt_payments', JSON.stringify(paymentsAll));
+            try { localStorage.setItem('supplier_debt_payments', JSON.stringify(paymentsAll)); } catch(e) {}
         } else {
             showToast('Vui lòng cập nhật trường này ở tab HĐ Mua Vào.', 'info');
         }

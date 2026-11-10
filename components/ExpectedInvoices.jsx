@@ -948,10 +948,12 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
             const { error } = await supabase.from('trash_bin').insert(trashRecords);
             if (error) throw error;
         } catch(e) {
-            const saved = localStorage.getItem('system_trash_bin');
-            const parsed = saved ? JSON.parse(saved) : [];
-            trashRecords.forEach((tr, idx) => parsed.unshift({ ...tr, id: `local_${Date.now()}_${idx}` }));
-            localStorage.setItem('system_trash_bin', JSON.stringify(parsed));
+            try {
+                const saved = localStorage.getItem('system_trash_bin');
+                const parsed = saved ? JSON.parse(saved) : [];
+                trashRecords.forEach((tr, idx) => parsed.unshift({ ...tr, id: `local_${Date.now()}_${idx}` }));
+                localStorage.setItem('system_trash_bin', JSON.stringify(parsed));
+            } catch (storageErr) {}
         }
     };
 

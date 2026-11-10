@@ -293,10 +293,12 @@ export default function MaterialOrder({ currentUser, usersList, projects, showTo
             const { error } = await supabase.from('trash_bin').insert(trashRecords);
             if (error) throw error;
         } catch(e) {
-            const saved = localStorage.getItem('system_trash_bin');
-            const parsed = saved ? JSON.parse(saved) : [];
-            trashRecords.forEach((tr, idx) => parsed.unshift({ ...tr, id: `local_${Date.now()}_${idx}` }));
-            localStorage.setItem('system_trash_bin', JSON.stringify(parsed));
+            try {
+                const saved = localStorage.getItem('system_trash_bin');
+                const parsed = saved ? JSON.parse(saved) : [];
+                trashRecords.forEach((tr, idx) => parsed.unshift({ ...tr, id: `local_${Date.now()}_${idx}` }));
+                localStorage.setItem('system_trash_bin', JSON.stringify(parsed));
+            } catch (storageErr) {}
         }
     };
 
@@ -814,7 +816,7 @@ export default function MaterialOrder({ currentUser, usersList, projects, showTo
                     };
                     localOrders.unshift(newOrder);
                 }
-                localStorage.setItem('misa_material_orders', JSON.stringify(localOrders));
+                try { localStorage.setItem('misa_material_orders', JSON.stringify(localOrders)); } catch (e) {}
                 setOrders(localOrders);
                 showToast('Đã lưu đơn hàng cục bộ trên thiết bị!');
             }
@@ -883,7 +885,7 @@ export default function MaterialOrder({ currentUser, usersList, projects, showTo
                 created_at: new Date().toISOString()
             };
             localOrders.unshift(newOrder);
-            localStorage.setItem('misa_material_orders', JSON.stringify(localOrders));
+            try { localStorage.setItem('misa_material_orders', JSON.stringify(localOrders)); } catch (e) {}
             setOrders(localOrders);
             if (onCloseModal) onCloseModal(); else setView('list');
         } finally {
@@ -934,7 +936,7 @@ export default function MaterialOrder({ currentUser, usersList, projects, showTo
                         showToast('Đã chuyển đơn đặt hàng vào thùng rác, chi phí được bảo lưu an toàn!');
                     } else {
                         const localOrders = orders.filter(o => o.id !== id);
-                        localStorage.setItem('misa_material_orders', JSON.stringify(localOrders));
+                        try { localStorage.setItem('misa_material_orders', JSON.stringify(localOrders)); } catch (e) {}
                         setOrders(localOrders);
                         showToast('Đã chuyển đơn đặt hàng vào thùng rác!');
                     }

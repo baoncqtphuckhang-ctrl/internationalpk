@@ -409,7 +409,28 @@ export default function Home() {
     // Save to local storage as fallback/backup whenever usersList changes
     useEffect(() => {
         if (isUsersLoaded) {
-            localStorage.setItem('usersList', JSON.stringify(usersList));
+            // Strip heavy base64 signature_url before caching to localStorage to avoid QuotaExceededError
+            const lightweightUsers = usersList.map(({ signature_url, ...rest }) => rest);
+            const serialized = JSON.stringify(lightweightUsers);
+            try {
+                localStorage.setItem('usersList', serialized);
+            } catch (err) {
+                console.warn('LocalStorage quota exceeded when saving usersList, cleaning up old cache:', err);
+                try {
+                    // Remove bulky backup/cache keys that are already synced with Supabase
+                    const bulkyCacheKeys = [
+                        'expected_invoices_v1_backup',
+                        'expected_invoices_v1_quarantine',
+                        'misa_material_orders',
+                        'misa_salary_history',
+                        'system_trash_bin'
+                    ];
+                    bulkyCacheKeys.forEach(key => localStorage.removeItem(key));
+                    localStorage.setItem('usersList', serialized);
+                } catch (retryErr) {
+                    console.warn('Could not cache usersList to localStorage:', retryErr);
+                }
+            }
         }
     }, [usersList, isUsersLoaded]);
 
@@ -446,10 +467,14 @@ export default function Home() {
                     const { error } = await supabase.from('trash_bin').insert(trashRecords);
                     if (error) throw error;
                 } catch (e) {
-                    const saved = localStorage.getItem('system_trash_bin');
-                    let parsed = saved ? JSON.parse(saved) : [];
-                    trashRecords.forEach((tr, idx) => parsed.unshift({ ...tr, id: `local_${Date.now()}_${idx}` }));
-                    localStorage.setItem('system_trash_bin', JSON.stringify(parsed));
+                    try {
+                        const saved = localStorage.getItem('system_trash_bin');
+                        let parsed = saved ? JSON.parse(saved) : [];
+                        trashRecords.forEach((tr, idx) => parsed.unshift({ ...tr, id: `local_${Date.now()}_${idx}` }));
+                        localStorage.setItem('system_trash_bin', JSON.stringify(parsed));
+                    } catch (storageErr) {
+                        console.warn('Could not save trash to localStorage:', storageErr);
+                    }
                 }
             }
         } catch (error) {

@@ -61,7 +61,7 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                     setShowHiddenList(false);
                 }
             }
-            localStorage.setItem('expense_hidden_projects', JSON.stringify(next));
+            try { localStorage.setItem('expense_hidden_projects', JSON.stringify(next)); } catch(e) {}
             return next;
         });
     };

@@ -133,7 +133,7 @@ export default function MaterialWarehouse({ currentUser, projects, showToast, re
 
     const saveData = (newMatrixData) => {
         setMatrixData(newMatrixData);
-        localStorage.setItem('material_warehouse_matrix', JSON.stringify(newMatrixData));
+        try { localStorage.setItem('material_warehouse_matrix', JSON.stringify(newMatrixData)); } catch (e) {}
     };
 
     // Derived columns

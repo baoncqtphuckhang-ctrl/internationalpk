@@ -6,6 +6,11 @@ import { AlertTriangle, RotateCcw, Home } from 'lucide-react';
 export default function GlobalError({ error, reset }) {
     useEffect(() => {
         console.error('Unhandled App Error caught by error boundary:', error);
+        if (error?.message && (error.message.includes('Storage') || error.message.includes('quota') || error.name === 'QuotaExceededError')) {
+            try {
+                ['expected_invoices_v1_backup', 'expected_invoices_v1_quarantine', 'misa_material_orders', 'misa_salary_history', 'system_trash_bin', 'usersList'].forEach(k => localStorage.removeItem(k));
+            } catch (e) {}
+        }
     }, [error]);
 
     return (

@@ -37,14 +37,14 @@ export default function RecipientInput({ value, onChange, errorCls, placeholder 
         const trimmed = newVal.trim();
         const updated = [trimmed, ...history.filter(h => h !== trimmed)].slice(0, 50); // keep max 50
         setHistory(updated);
-        localStorage.setItem('recipient_history', JSON.stringify(updated));
+        try { localStorage.setItem('recipient_history', JSON.stringify(updated)); } catch(e) {}
     };
 
     const handleDelete = (e, itemToRemove) => {
         e.stopPropagation();
         const updated = history.filter(h => h !== itemToRemove);
         setHistory(updated);
-        localStorage.setItem('recipient_history', JSON.stringify(updated));
+        try { localStorage.setItem('recipient_history', JSON.stringify(updated)); } catch(e) {}
     };
 
     const handleSelect = (item) => {
