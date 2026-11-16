@@ -33,7 +33,7 @@ import Trash from '@/components/Trash';
 import SignatureScannerModal from '@/components/SignatureScannerModal';
 import DeleteApprovals from '@/components/DeleteApprovals';
 import { supabase } from '@/lib/supabase';
-import { formatCurrency, formatDateVN, parseVietnameseNumber, parseDateVN, EXPENSE_CATEGORIES, sortPhases, comparePhases } from '@/lib/utils';
+import { formatCurrency, formatDateVN, parseVietnameseNumber, parseDateVN, toMonthKey, EXPENSE_CATEGORIES, sortPhases, comparePhases } from '@/lib/utils';
 import { AlertCircle, CheckCircle2, Plus, Trash2, Key, Edit3, Search, Printer, Download, Clock, Lock, Unlock, Filter, Eye, EyeOff } from 'lucide-react';
 
 // --- CONFIG & CONSTANTS ---
@@ -3316,6 +3316,23 @@ export default function Home() {
     }, [transactions, assignedProjectNames]);
     const expectedCosts = useMemo(() => transactions.filter(t => assignedProjectNames.includes(t.project_name) && t.code === 'EXPECTED_COST'), [transactions, assignedProjectNames]);
     const allowedIncomes = useMemo(() => incomes.filter(i => assignedProjectNames.includes(i.project_name)), [incomes, assignedProjectNames]);
+    // Dữ liệu thu theo tháng cho Tổng hợp chi phí:
+    // - invoiced: giá trị xuất hóa đơn trước thuế (Sản lượng đã lên), tháng theo Ngày HĐ
+    // - received: tiền thực nhận (gồm cấn trừ), tháng theo Ngày TT
+    const incomeMonthEntries = useMemo(() => {
+        const entries = [];
+        allowedIncomes.forEach(i => {
+            const type = getIncomeType(i);
+            if (type === 'INCOME_INVOICE') {
+                const amount = Number(i.amount) || 0;
+                if (amount) entries.push({ project: i.project_name, month: toMonthKey(getIncomeInvoiceDate(i) || i.date), invoiced: amount, received: 0 });
+            } else {
+                const received = getIncomeActualAmount(i);
+                if (received) entries.push({ project: i.project_name, month: toMonthKey(i.date), invoiced: 0, received });
+            }
+        });
+        return entries;
+    }, [allowedIncomes]);
     const allowedDnttList = useMemo(() => dnttList.filter(d => assignedProjectNames.includes(d.project_name)), [dnttList, assignedProjectNames]);
     const allowedPartnerDebts = useMemo(() => partnerDebts.filter(d => assignedProjectNames.includes(d.project_name)), [partnerDebts, assignedProjectNames]);
 
@@ -3676,7 +3693,7 @@ export default function Home() {
 
                 {activeTab === 'dashboard' && <Dashboard filteredDashboardData={dashboardData} allPhases={allPhases} handleTogglePhasePaid={handleTogglePhasePaid} handleSaveRemainingCost={handleSaveRemainingCost} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} onProjectDoubleClick={handleProjectDoubleClick} systemConfig={systemConfig} onSaveConfig={handleSaveSystemConfig} currentUser={currentUser} />}
                 
-                {activeTab === 'expense-summary' && <ExpenseSummary projects={allowedProjects} projectDetails={projectDetails} transactions={transactions} dashboardData={dashboardData} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} onProjectDoubleClick={handleProjectDoubleClick} handleSaveTransactionValue={handleSaveTransactionValue} />}
+                {activeTab === 'expense-summary' && <ExpenseSummary projects={allowedProjects} projectDetails={projectDetails} transactions={transactions} dashboardData={dashboardData} incomeMonthEntries={incomeMonthEntries} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} onProjectDoubleClick={handleProjectDoubleClick} handleSaveTransactionValue={handleSaveTransactionValue} />}
                 
                 {activeTab === 'history' && <HistoryTable transactions={transactions} selectedProject={''} projects={allowedProjects} handleEdit={handleEditTransaction} handleDelete={handleDeleteTransaction} handleDeleteAll={handleDeleteAllTransactions} canDelete={canManageSystem} isAdmin={role === 'ADMIN'} setIsPasting={setIsPasting} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} systemConfig={systemConfig} initialSearchNote={historySearchTerm} highlightedReqId={highlightedReqId} setHighlightedReqId={setHighlightedReqId} deleteRequests={deleteRequests} isReadOnly={isKeToanThue} />}
                 

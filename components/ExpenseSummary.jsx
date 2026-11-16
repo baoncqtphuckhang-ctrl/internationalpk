@@ -1,16 +1,60 @@
 'use client';
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { PieChart, Download, Copy, Search, Printer, EyeOff, Eye, Filter, ChevronDown } from 'lucide-react';
-import { formatCurrency, parseVietnameseNumber, EXPENSE_CATEGORIES } from '@/lib/utils';
+import { PieChart, Download, Copy, Search, Printer, EyeOff, Eye, Filter, ChevronDown, Wallet, BarChart3, CalendarDays } from 'lucide-react';
+import { formatCurrency, parseVietnameseNumber, EXPENSE_CATEGORIES, toMonthKey } from '@/lib/utils';
 
-export default function ExpenseSummary({ projects, projectDetails = {}, transactions = [], dashboardData = [], handleCopyTable, exportTableToExcel, onProjectDoubleClick, handleSaveTransactionValue }) {
+// Các mã không liên quan đến chi phí công trình, không hiển thị & không cộng vào Tổng chi phí
+const EXCLUDED_CODES = ['811', '131'];
+const SUMMARY_CATEGORIES = EXPENSE_CATEGORIES.filter(c => !EXCLUDED_CODES.includes(c.code));
+
+export default function ExpenseSummary({ projects, projectDetails = {}, transactions = [], dashboardData = [], incomeMonthEntries = [], handleCopyTable, exportTableToExcel, onProjectDoubleClick, handleSaveTransactionValue }) {
     const [filterText, setFilterText] = useState('');
     const [hiddenProjects, setHiddenProjects] = useState([]);
     const [showHiddenList, setShowHiddenList] = useState(false);
     const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
     const [selectedFilterProjects, setSelectedFilterProjects] = useState([]);
     const [promptModal, setPromptModal] = useState({ isOpen: false, project: '', value: '', type: '', title: '' });
+    // 'cashflow' = Báo cáo dòng tiền, 'production' = Báo cáo sản lượng
+    const [reportType, setReportType] = useState('cashflow');
+    const isProduction = reportType === 'production';
+    // '' = tất cả thời gian, 'YYYY-MM' = lọc theo tháng
+    const [monthFilter, setMonthFilter] = useState('');
+    const formatMonthLabel = (m) => { const [y, mo] = m.split('-'); return `Tháng ${Number(mo)}/${y}`; };
+    const reportTitle = (isProduction ? 'Báo Cáo Sản Lượng' : 'Báo Cáo Dòng Tiền') + (monthFilter ? ' ' + formatMonthLabel(monthFilter) : '');
+    const getTxMonth = (t) => toMonthKey(t.accounting_date || t.date);
+
+    // Danh sách tháng có dữ liệu (mới nhất trước)
+    const monthOptions = useMemo(() => {
+        const set = new Set();
+        transactions.forEach(t => { const m = getTxMonth(t); if (m) set.add(m); });
+        incomeMonthEntries.forEach(e => { if (e.month) set.add(e.month); });
+        return [...set].sort().reverse();
+    }, [transactions, incomeMonthEntries]);
+
+    // Sản lượng đã lên (hóa đơn trước thuế) & tiền đã thu theo công trình, theo tháng đang lọc
+    const incomeByProject = useMemo(() => {
+        const map = {};
+        incomeMonthEntries.forEach(e => {
+            if (monthFilter && e.month !== monthFilter) return;
+            if (!map[e.project]) map[e.project] = { invoiced: 0, received: 0 };
+            map[e.project].invoiced += e.invoiced;
+            map[e.project].received += e.received;
+        });
+        return map;
+    }, [incomeMonthEntries, monthFilter]);
+
+    useEffect(() => {
+        try {
+            const stored = localStorage.getItem('expense_report_type');
+            if (stored === 'production' || stored === 'cashflow') setReportType(stored);
+        } catch (e) {}
+    }, []);
+
+    const changeReportType = (type) => {
+        setReportType(type);
+        try { localStorage.setItem('expense_report_type', type); } catch (e) {}
+    };
 
     useEffect(() => {
         const storedHidden = localStorage.getItem('expense_hidden_projects');
@@ -75,10 +119,11 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
     };
 
     const expenseMatrixData = useMemo(() => {
+        const scopedTx = monthFilter ? transactions.filter(t => getTxMonth(t) === monthFilter) : transactions;
         return projects.map(p => {
             const row = { project: p.name, total: 0 };
-            EXPENSE_CATEGORIES.forEach(cat => {
-                const amount = transactions
+            SUMMARY_CATEGORIES.forEach(cat => {
+                const amount = scopedTx
                     .filter(t => t.project_name === p.name && t.code?.toString().trim().replace(',', '.') === cat.code)
                     .reduce((sum, t) => sum + (t.debit || 0) - (t.credit || 0), 0);
                 row[cat.code] = amount;
@@ -86,7 +131,7 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
             });
             return row;
         });
-    }, [transactions, projects]);
+    }, [transactions, projects, monthFilter]);
 
     const filteredData = useMemo(() => {
         let result = expenseMatrixData;
@@ -100,11 +145,20 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
             result = result.filter(d => searchTerms.some(term => d.project.toLowerCase().includes(term)));
         }
 
+        // Khi lọc theo tháng: tự ẩn công trình không phát sinh chi phí, hóa đơn hay tiền thu trong tháng
+        if (monthFilter) {
+            result = result.filter(d => {
+                const inc = incomeByProject[d.project];
+                const hasCost = SUMMARY_CATEGORIES.some(cat => d[cat.code] !== 0);
+                return hasCost || (inc && (inc.invoiced !== 0 || inc.received !== 0));
+            });
+        }
+
         return result.filter(d => !hiddenProjects.includes(d.project));
-    }, [expenseMatrixData, filterText, hiddenProjects, selectedFilterProjects]);
+    }, [expenseMatrixData, filterText, hiddenProjects, selectedFilterProjects, monthFilter, incomeByProject]);
 
     const transposedRows = useMemo(() => {
-        return EXPENSE_CATEGORIES.map(cat => {
+        return SUMMARY_CATEGORIES.map(cat => {
             const row = { category: cat, total: 0 };
             filteredData.forEach(d => {
                 row[d.project] = d[cat.code];
@@ -128,11 +182,39 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
             <header className="mb-6 flex flex-col lg:flex-row justify-between items-start lg:items-end gap-4">
                 <div>
                     <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
-                        <PieChart className="text-blue-600" /> Tổng Hợp Chi Phí
+                        <PieChart className="text-blue-600" /> Tổng Hợp Chi Phí <span className="text-base font-bold text-blue-600">— {reportTitle}</span>
                     </h2>
                     <p className="text-slate-500 text-sm mt-1">Phân tích chi tiết các khoản chi theo từng mã chi phí cho các công trình. (Nhấp đúp vào dòng để xem chi tiết)</p>
                 </div>
-                <div className="flex gap-2 w-full lg:w-auto relative">
+                <div className="flex flex-wrap gap-2 w-full lg:w-auto relative">
+                    <div className="flex rounded-lg border border-slate-300 bg-white p-0.5 shadow-sm">
+                        <button
+                            onClick={() => changeReportType('cashflow')}
+                            className={`px-3 py-1.5 rounded-md font-bold text-sm transition flex items-center gap-1.5 ${!isProduction ? 'bg-blue-600 text-white shadow' : 'text-slate-600 hover:bg-slate-100'}`}
+                        >
+                            <Wallet size={15} /> Báo cáo dòng tiền
+                        </button>
+                        <button
+                            onClick={() => changeReportType('production')}
+                            className={`px-3 py-1.5 rounded-md font-bold text-sm transition flex items-center gap-1.5 ${isProduction ? 'bg-blue-600 text-white shadow' : 'text-slate-600 hover:bg-slate-100'}`}
+                        >
+                            <BarChart3 size={15} /> Báo cáo sản lượng
+                        </button>
+                    </div>
+                    <div className={`flex items-center gap-1.5 rounded-lg border px-2.5 shadow-sm ${monthFilter ? 'bg-blue-600 border-blue-600 text-white' : 'bg-white border-slate-300 text-slate-700'}`}>
+                        <CalendarDays size={15} className={monthFilter ? 'text-white' : 'text-slate-400'} />
+                        <select
+                            value={monthFilter}
+                            onChange={(e) => setMonthFilter(e.target.value)}
+                            className="bg-transparent outline-none font-bold text-sm py-2 cursor-pointer"
+                            title="Lọc báo cáo theo tháng"
+                        >
+                            <option value="" className="text-slate-800">Tất cả các tháng</option>
+                            {monthOptions.map(m => (
+                                <option key={m} value={m} className="text-slate-800">{formatMonthLabel(m)}</option>
+                            ))}
+                        </select>
+                    </div>
                     <div className="relative flex-1 lg:flex-none">
                         <button 
                             onClick={() => setIsFilterDropdownOpen(!isFilterDropdownOpen)} 
@@ -207,14 +289,14 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                                 @media print{body{padding:10px}@page{size:landscape;margin:1cm}}
                             `;
                             const w = window.open('','_blank','width=1400,height=800');
-                            w.document.write(`<html><head><title>Tổng Hợp Chi Phí</title><style>${printCSS}</style></head><body><h2>Tổng Hợp Chi Phí</h2><div class="print-container">${t.outerHTML}</div></body></html>`);
+                            w.document.write(`<html><head><title>${reportTitle}</title><style>${printCSS}</style></head><body><h2>${reportTitle}</h2><div class="print-container">${t.outerHTML}</div></body></html>`);
                             w.document.close();
                             setTimeout(()=>{w.print();},800);
                         }
                     }} className="flex-1 lg:flex-none justify-center bg-purple-600 text-white px-4 py-2 rounded-lg font-bold hover:bg-purple-700 transition flex items-center gap-2">
                         <Printer size={16} /> In Bảng
                     </button>
-                    <button onClick={() => exportTableToExcel('expense-table', 'TongHopChiPhi')} className="flex-1 lg:flex-none justify-center bg-green-600 text-white px-4 py-2 rounded-lg font-bold hover:bg-green-700 transition flex items-center gap-2">
+                    <button onClick={() => exportTableToExcel('expense-table', isProduction ? 'BaoCaoSanLuong' : 'BaoCaoDongTien')} className="flex-1 lg:flex-none justify-center bg-green-600 text-white px-4 py-2 rounded-lg font-bold hover:bg-green-700 transition flex items-center gap-2">
                         <Download size={16} /> Xuất Excel
                     </button>
                 </div>
@@ -305,7 +387,7 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                                 </tr>
                             ))}
                         </tbody>
-                        <tfoot className="bg-black text-white font-bold text-xs sticky bottom-0 z-30 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.1)]">
+                        <tfoot className={`bg-black text-white font-bold ${isProduction ? 'text-sm [&_td]:!py-3' : 'text-xs'} sticky bottom-0 z-30 shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.1)]`}>
                             <tr className="bg-black">
                                 <td className="p-1.5 px-3 border-r border-t-[3px] border-t-slate-400 border-slate-800 sticky left-0 bg-black z-40 uppercase w-[180px] min-w-[180px] max-w-[180px]">TỔNG CHI PHÍ</td>
                                 {filteredData.map(d => (
@@ -315,6 +397,54 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                                 ))}
                                 <td className="p-1.5 px-3 border-t-[3px] border-t-slate-400 border-slate-800 bg-black w-full empty-column"></td>
                             </tr>
+                            {isProduction && (
+                            <tr className="bg-black border-t border-slate-800">
+                                <td className="p-1.5 px-3 border-r border-slate-800 sticky left-0 bg-black z-40 uppercase w-[180px] min-w-[180px] max-w-[180px] whitespace-nowrap">SẢN LƯỢNG ĐÃ LÊN</td>
+                                {filteredData.map(d => {
+                                    const invoiced = incomeByProject[d.project]?.invoiced || 0;
+                                    return (
+                                        <td key={d.project} data-excel-value={invoiced !== 0 ? invoiced : ''} className="p-1.5 px-3 border-r border-slate-800 bg-black text-right w-[150px] min-w-[150px] max-w-[200px]" title="Tổng giá trị xuất hóa đơn trước thuế">
+                                            {invoiced !== 0 ? <span className="text-sky-400 font-bold">{formatCurrency(invoiced)}</span> : '-'}
+                                        </td>
+                                    );
+                                })}
+                                <td className="p-1.5 px-3 border-slate-800 bg-black w-full empty-column"></td>
+                            </tr>
+                            )}
+                            {!isProduction && monthFilter && (<>
+                            <tr className="bg-black border-t border-slate-800">
+                                <td className="p-1.5 px-3 border-r border-slate-800 sticky left-0 bg-black z-40 uppercase w-[180px] min-w-[180px] max-w-[180px] whitespace-nowrap">ĐÃ THU TRONG THÁNG</td>
+                                {filteredData.map(d => {
+                                    // Quy đổi trước VAT giống Đã thu tổng (chia 1.08)
+                                    const received = Math.round((incomeByProject[d.project]?.received || 0) / 1.08);
+                                    return (
+                                        <td key={d.project} data-excel-value={received !== 0 ? received : ''} className="p-1.5 px-3 border-r border-slate-800 bg-black text-right w-[150px] min-w-[150px] max-w-[200px]" title="Tiền thực nhận trong tháng (quy về trước VAT)">
+                                            {received !== 0 ? <span className="text-sky-400 font-bold">{formatCurrency(received)}</span> : '-'}
+                                        </td>
+                                    );
+                                })}
+                                <td className="p-1.5 px-3 border-slate-800 bg-black w-full empty-column"></td>
+                            </tr>
+                            <tr className="bg-black border-t border-slate-800">
+                                <td className="p-1.5 px-3 border-r border-slate-800 sticky left-0 bg-black z-40 uppercase w-[180px] min-w-[180px] max-w-[180px] whitespace-nowrap">LỢI NHUẬN</td>
+                                {filteredData.map(d => {
+                                    const received = Math.round((incomeByProject[d.project]?.received || 0) / 1.08);
+                                    const profit = received - (transposedTotals[d.project] || 0);
+                                    return (
+                                        <td key={d.project} data-excel-value={profit !== 0 ? profit : ''} className="p-1.5 px-3 border-r border-slate-800 bg-black text-right w-[150px] min-w-[150px] max-w-[200px]" title="Đã thu trong tháng - Tổng chi phí trong tháng">
+                                            {profit !== 0 ? (
+                                                <span className={`font-bold ${profit > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                                    {profit > 0 ? formatCurrency(profit) : `(${formatCurrency(Math.abs(profit))})`}
+                                                </span>
+                                            ) : '-'}
+                                        </td>
+                                    );
+                                })}
+                                <td className="p-1.5 px-3 border-slate-800 bg-black w-full empty-column"></td>
+                            </tr>
+                            </>)}
+                            {!isProduction && (<>
+                            {!monthFilter && (<>
                             <tr className="bg-black border-t border-slate-800">
                                 <td className="p-1.5 px-3 border-r border-slate-800 sticky left-0 bg-black z-40 uppercase w-[180px] min-w-[180px] max-w-[180px] leading-tight">ĐÃ THU</td>
                                 {filteredData.map(d => {
@@ -375,6 +505,7 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                                 })}
                                 <td className="p-1.5 px-3 border-slate-800 bg-black w-full empty-column"></td>
                             </tr>
+                            </>)}
                             <tr className="bg-black border-t border-slate-800">
                                 <td className="p-1.5 px-3 border-r border-slate-800 sticky left-0 bg-black z-40 uppercase w-[180px] min-w-[180px] max-w-[180px] leading-tight">TẠM ỨNG CHƯA THU HỒI</td>
                                 {filteredData.map(d => {
@@ -429,7 +560,27 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                                 })}
                                 <td className="p-1.5 px-3 border-slate-800 bg-black w-full empty-column"></td>
                             </tr>
-
+                            </>)}
+                            {isProduction && (
+                            <tr className="bg-black border-t border-slate-800">
+                                <td className="p-1.5 px-3 border-r border-slate-800 sticky left-0 bg-black z-40 uppercase w-[180px] min-w-[180px] max-w-[180px] whitespace-nowrap">LỢI NHUẬN</td>
+                                {filteredData.map(d => {
+                                    // Lợi nhuận = Sản lượng đã lên - Tổng chi phí (chi phí dương = khoản chi)
+                                    const invoiced = incomeByProject[d.project]?.invoiced || 0;
+                                    const profit = invoiced - (transposedTotals[d.project] || 0);
+                                    return (
+                                        <td key={d.project} data-excel-value={profit !== 0 ? profit : ''} className="p-1.5 px-3 border-r border-slate-800 bg-black text-right w-[150px] min-w-[150px] max-w-[200px]" title="Sản lượng đã lên - Tổng chi phí">
+                                            {profit !== 0 ? (
+                                                <span className={`font-bold ${profit > 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                                                    {profit > 0 ? formatCurrency(profit) : `(${formatCurrency(Math.abs(profit))})`}
+                                                </span>
+                                            ) : '-'}
+                                        </td>
+                                    );
+                                })}
+                                <td className="p-1.5 px-3 border-slate-800 bg-black w-full empty-column"></td>
+                            </tr>
+                            )}
                         </tfoot>
                     </table>
                 </div>
