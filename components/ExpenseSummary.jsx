@@ -347,10 +347,10 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                                 {filteredData.map(d => (
                                     <th 
                                         key={d.project} 
-                                        className="p-3 border-b border-r border-slate-200 font-bold text-right w-[150px] min-w-[150px] max-w-[200px] hover:bg-slate-200 transition-colors group relative sticky top-0 bg-slate-100 z-20 shadow-[0_1px_2px_rgba(0,0,0,0.05)]"
+                                        className="p-3 border-b border-r border-slate-200 font-bold text-center align-middle w-[150px] min-w-[150px] max-w-[200px] hover:bg-slate-200 transition-colors group relative sticky top-0 bg-slate-100 z-20 shadow-[0_1px_2px_rgba(0,0,0,0.05)]"
                                     >
-                                        <div className="flex items-center justify-end gap-1">
-                                            <div className="opacity-0 group-hover:opacity-100 flex gap-1 transition-all absolute left-2">
+                                        <div className="flex items-center justify-center gap-1">
+                                            <div className="opacity-0 group-hover:opacity-100 flex gap-1 transition-all absolute left-1 top-1">
                                                 <button 
                                                     onClick={(e) => { e.stopPropagation(); toggleHideProject(d.project); }}
                                                     className="p-1 text-slate-400 hover:text-red-500 rounded focus:opacity-100 bg-white shadow-sm border border-slate-200"
@@ -359,7 +359,7 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                                                     <EyeOff size={14} />
                                                 </button>
                                             </div>
-                                            <span className="cursor-pointer truncate ml-14" title="Nhấp đúp để xem chi tiết công trình" onDoubleClick={() => onProjectDoubleClick && onProjectDoubleClick(d.project)}>
+                                            <span className="cursor-pointer whitespace-normal break-words text-center leading-snug px-4" title="Nhấp đúp để xem chi tiết công trình" onDoubleClick={() => onProjectDoubleClick && onProjectDoubleClick(d.project)}>
                                                 {d.project}
                                             </span>
                                         </div>
