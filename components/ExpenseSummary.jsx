@@ -182,7 +182,7 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
             <header className="mb-6 flex flex-col lg:flex-row justify-between items-start lg:items-end gap-4">
                 <div>
                     <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
-                        <PieChart className="text-blue-600" /> Tổng Hợp Chi Phí <span className="text-base font-bold text-blue-600">— {reportTitle}</span>
+                        <PieChart className="text-blue-600" /> Báo Cáo Lợi Nhuận <span className="text-base font-bold text-blue-600">— {reportTitle}</span>
                     </h2>
                     <p className="text-slate-500 text-sm mt-1">Phân tích chi tiết các khoản chi theo từng mã chi phí cho các công trình. (Nhấp đúp vào dòng để xem chi tiết)</p>
                 </div>

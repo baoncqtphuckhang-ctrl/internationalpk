@@ -3316,7 +3316,7 @@ export default function Home() {
     }, [transactions, assignedProjectNames]);
     const expectedCosts = useMemo(() => transactions.filter(t => assignedProjectNames.includes(t.project_name) && t.code === 'EXPECTED_COST'), [transactions, assignedProjectNames]);
     const allowedIncomes = useMemo(() => incomes.filter(i => assignedProjectNames.includes(i.project_name)), [incomes, assignedProjectNames]);
-    // Dữ liệu thu theo tháng cho Tổng hợp chi phí:
+    // Dữ liệu thu theo tháng cho Báo cáo lợi nhuận:
     // - invoiced: giá trị xuất hóa đơn trước thuế (Sản lượng đã lên), tháng theo Ngày HĐ
     // - received: tiền thực nhận (gồm cấn trừ), tháng theo Ngày TT
     const incomeMonthEntries = useMemo(() => {
