@@ -48,12 +48,14 @@ export default function PartnerDebts({
         };
     };
 
-    const getDebtDntt = (note) => {
+    // Cache kết quả tìm phiếu DNTT theo ghi chú: tránh quét lại toàn bộ danh sách DNTT
+    // (mỗi phiếu chứa chuỗi reason rất lớn) cho từng dòng công nợ ở mỗi lần render.
+    const findDebtDntt = (note) => {
         if (!note || !dnttList || dnttList.length === 0) return null;
         const noteStr = note.split('[PAYLOAD]')[0];
         
         // 1. Try finding ID match e.g. [Đơn Vật Tư] 17216034 or eb9e400d
-        const match = noteStr.match(/\[(.*?)\]\s*([a-f0-9\-]+)/i);
+        const match = noteStr.match(/[(.*?)]s*([a-f0-9-]+)/i);
         if (match && match[2]) {
             const shortId = match[2].trim().toLowerCase();
             if (shortId.length >= 6) {
@@ -63,18 +65,28 @@ export default function PartnerDebts({
         }
 
         // 2. Try finding order phase match e.g. "ĐỢT 9" or "Đợt 9"
-        const phaseMatch = noteStr.match(/(?:ĐỢT|Đợt)\s*(\d+)/i);
+        // (không toUpperCase cả chuỗi reason lớn – thử các kiểu viết hoa/thường phổ biến)
+        const phaseMatch = noteStr.match(/(?:ĐỢT|Đợt|đợt)s*(d+)/i);
         if (phaseMatch) {
-            const phaseStr = phaseMatch[0].toUpperCase();
+            const phaseNum = phaseMatch[1];
+            const variants = ['ĐỢT ' + phaseNum, 'Đợt ' + phaseNum, 'đợt ' + phaseNum];
             const found = dnttList.find(d => {
                 if (!d.reason) return false;
-                return d.reason.toUpperCase().includes(phaseStr);
+                return variants.some(v => d.reason.includes(v));
             });
             if (found) return found;
         }
 
         return null;
     };
+
+    const debtDnttMap = useMemo(() => {
+        const m = new Map();
+        (debts || []).forEach(d => { if (d.note && !m.has(d.note)) m.set(d.note, findDebtDntt(d.note)); });
+        return m;
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [debts, dnttList]);
+    const getDebtDntt = (note) => debtDnttMap.get(note) || null;
 
     const handleFormChange = (e) => {
         const { name, value } = e.target;

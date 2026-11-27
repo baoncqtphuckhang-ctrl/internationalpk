@@ -11,6 +11,7 @@ import LoginForm from '@/components/LoginForm';
 import ApprovalWorkflow from '@/components/ApprovalWorkflow';
 import ProjectManager from '@/components/ProjectManager';
 import ExpenseSummary from '@/components/ExpenseSummary';
+import RevenueCostReport from '@/components/RevenueCostReport';
 import PartnerDebts from '@/components/PartnerDebts';
 import CustomerDebts from '@/components/CustomerDebts';
 import EmployeeSalary from '@/components/EmployeeSalary';
@@ -95,6 +96,9 @@ const normalizeRoleName = (value) => {
 };
 
 const DATA_FETCH_TIMEOUT_MS = 18000;
+// Nguồn dữ liệu nặng (phiếu DNTT chứa chữ ký/file đính kèm) cần thời gian tải lâu hơn
+const SLOW_SOURCE_TIMEOUT_MS = 60000;
+const SLOW_SOURCE_LABELS = ['đề nghị thanh toán'];
 
 const withTimeout = (promise, label, timeoutMs = DATA_FETCH_TIMEOUT_MS) => {
     let timeoutId;
@@ -277,6 +281,7 @@ const isTabAllowed = (tabId, user, systemConfig) => {
         case 'dashboard':
             return canViewDashboard && !isKeToanThue;
         case 'expense-summary':
+        case 'revenue-cost':
             return canViewReports && !isKeToanThue && !['GS', 'GIÁM SÁT'].includes(role);
         case 'history':
             return canViewReports && !['GS', 'GIÁM SÁT'].includes(role);
@@ -1113,8 +1118,13 @@ export default function Home() {
         const rows = [];
         let page = 0;
         while (true) {
-            const { data, error } = await createQuery()
-                .range(page * pageSize, (page + 1) * pageSize - 1);
+            let result = await createQuery().range(page * pageSize, (page + 1) * pageSize - 1);
+            // Thử lại 1 lần nếu trang tải lỗi (mạng chậm / timeout phía server)
+            if (result.error) {
+                await new Promise(r => setTimeout(r, 800));
+                result = await createQuery().range(page * pageSize, (page + 1) * pageSize - 1);
+            }
+            const { data, error } = result;
             if (error) throw error;
             rows.push(...(data || []));
             if (!data || data.length < pageSize) return rows;
@@ -1149,7 +1159,8 @@ export default function Home() {
         const approvalData = await fetchAllRows(() => supabase
             .from('approval_requests')
             .select('id, code, title, amount, doc_type, project_name, recipient, requester, total_amount, reason, status, category, priority, notes, cashier_approved, created_by, created_at')
-            .order('created_at', { ascending: false })
+            .order('created_at', { ascending: false }),
+            250
         );
         setDnttList(approvalData || []);
     };
@@ -1305,6 +1316,7 @@ export default function Home() {
                 home: [fetchProjectsData, fetchTransactionsData, fetchIncomesData, fetchApprovalRequestsData, fetchPartnerDebtsData, fetchExpectedInvoicesData, fetchDeleteRequestsData, fetchActivityLogsData],
                 dashboard: [fetchProjectsData, fetchTransactionsData, fetchIncomesData, fetchDeleteRequestsData],
                 'expense-summary': [fetchProjectsData, fetchTransactionsData],
+                'revenue-cost': [fetchProjectsData, fetchTransactionsData, fetchIncomesData],
                 history: [fetchProjectsData, fetchTransactionsData, fetchDeleteRequestsData],
                 input: [fetchProjectsData, fetchTransactionsData, fetchIncomesData, fetchDeleteRequestsData],
                 'partner-debts': [fetchProjectsData, fetchPartnerDebtsData, fetchApprovalRequestsData, fetchDeleteRequestsData],
@@ -1324,7 +1336,7 @@ export default function Home() {
                 ? selectedTasks
                 : selectedTasks.filter(([label]) => !loadedDataSourcesRef.current.has(label));
             const dataResults = await Promise.allSettled(
-                tasksToLoad.map(([label, task]) => withTimeout(task(), label))
+                tasksToLoad.map(([label, task]) => withTimeout(task(), label, SLOW_SOURCE_LABELS.includes(label) ? SLOW_SOURCE_TIMEOUT_MS : DATA_FETCH_TIMEOUT_MS))
             );
             dataResults.forEach((result, index) => {
                 if (result.status === 'fulfilled') {
@@ -1519,6 +1531,7 @@ export default function Home() {
             home: ['approval_requests', 'transactions', 'incomes', 'partner_debts', 'delete_requests'],
             dashboard: ['transactions', 'incomes', 'delete_requests'],
             'expense-summary': ['transactions'],
+            'revenue-cost': ['transactions', 'incomes'],
             history: ['transactions', 'delete_requests'],
             input: ['transactions', 'incomes', 'delete_requests'],
             'partner-debts': ['approval_requests', 'partner_debts', 'delete_requests'],
@@ -2535,15 +2548,16 @@ export default function Home() {
         }
     };
 
-    const handleUpdateDNTT = async (id, data) => {
+    // options.keepStatus: QS/ADMIN sửa trực tiếp → giữ nguyên trạng thái & người lập (created_by không bị ghi đè)
+    const handleUpdateDNTT = async (id, data, options = {}) => {
+        const keepStatus = !!options.keepStatus;
         setIsLoading(true);
         try {
-            const { error } = await supabase.from('approval_requests').update({
-                ...data,
-                status: STATUSES.WAITING_QS
-            }).eq('id', id);
+            const { error } = await supabase.from('approval_requests').update(
+                keepStatus ? { ...data } : { ...data, status: STATUSES.WAITING_QS }
+            ).eq('id', id);
             if (error) throw error;
-            if (isFieldDnttCreatorRole(currentUser?.role)) {
+            if (!keepStatus && isFieldDnttCreatorRole(currentUser?.role)) {
                 await createNotifications({
                     recipients: getCostAccountingRecipients(),
                     title: 'ĐNTT được cập nhật',
@@ -2554,8 +2568,8 @@ export default function Home() {
                     projectName: data.project_name
                 });
             }
-            showToast('Đã cập nhật và gửi lại!');
-            logActivity('Cập nhật', 'Đề nghị thanh toán', `Cập nhật yêu cầu: ${data.doc_type} - ${data.recipient}`, data.project_name);
+            showToast(keepStatus ? 'Đã lưu thay đổi!' : 'Đã cập nhật và gửi lại!');
+            logActivity('Cập nhật', 'Đề nghị thanh toán', `${keepStatus ? 'Sửa trực tiếp' : 'Cập nhật'} yêu cầu: ${data.doc_type} - ${data.recipient}`, data.project_name);
             await fetchData();
         } catch (error) {
             showToast('Lỗi khi cập nhật yêu cầu!', 'error');
@@ -3328,7 +3342,10 @@ export default function Home() {
                 if (amount) entries.push({ project: i.project_name, month: toMonthKey(getIncomeInvoiceDate(i) || i.date), invoiced: amount, received: 0 });
             } else {
                 const received = getIncomeActualAmount(i);
-                if (received) entries.push({ project: i.project_name, month: toMonthKey(i.date), invoiced: 0, received });
+                // Tiền về thực tế (không gồm khấu trừ vật tư) – dùng cho công trình tổng thầu mua hộ
+                let cashReceived = 0;
+                try { cashReceived = Number(JSON.parse(i.note || '{}').actual_received_amount) || 0; } catch (e) {}
+                if (received) entries.push({ project: i.project_name, month: toMonthKey(i.date), invoiced: 0, received, cashReceived });
             }
         });
         return entries;
@@ -3693,6 +3710,7 @@ export default function Home() {
 
                 {activeTab === 'dashboard' && <Dashboard filteredDashboardData={dashboardData} allPhases={allPhases} handleTogglePhasePaid={handleTogglePhasePaid} handleSaveRemainingCost={handleSaveRemainingCost} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} onProjectDoubleClick={handleProjectDoubleClick} systemConfig={systemConfig} onSaveConfig={handleSaveSystemConfig} currentUser={currentUser} />}
                 
+                {activeTab === 'revenue-cost' && <RevenueCostReport projects={allowedProjects} transactions={transactions} incomeMonthEntries={incomeMonthEntries} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} onProjectDoubleClick={handleProjectDoubleClick} />}
                 {activeTab === 'expense-summary' && <ExpenseSummary projects={allowedProjects} projectDetails={projectDetails} transactions={transactions} dashboardData={dashboardData} incomeMonthEntries={incomeMonthEntries} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} onProjectDoubleClick={handleProjectDoubleClick} handleSaveTransactionValue={handleSaveTransactionValue} />}
                 
                 {activeTab === 'history' && <HistoryTable transactions={transactions} selectedProject={''} projects={allowedProjects} handleEdit={handleEditTransaction} handleDelete={handleDeleteTransaction} handleDeleteAll={handleDeleteAllTransactions} canDelete={canManageSystem} isAdmin={role === 'ADMIN'} setIsPasting={setIsPasting} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} systemConfig={systemConfig} initialSearchNote={historySearchTerm} highlightedReqId={highlightedReqId} setHighlightedReqId={setHighlightedReqId} deleteRequests={deleteRequests} isReadOnly={isKeToanThue} />}

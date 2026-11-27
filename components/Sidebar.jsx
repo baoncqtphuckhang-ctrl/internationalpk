@@ -5,7 +5,7 @@ import {
     Home, LayoutDashboard, PieChart, PlusCircle, History, 
     FileSignature, ShieldCheck, Users, LogOut, 
     ChevronRight, Building2, Menu, X, Trash2,
-    ClipboardList, Package, Download, FileSpreadsheet, Settings, Lock, Search, Bell, CheckCheck
+    ClipboardList, Package, Download, Receipt, FileSpreadsheet, Settings, Lock, Search, Bell, CheckCheck
 } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
 
@@ -133,8 +133,9 @@ export default function Sidebar({
 
     const menuItems = [
         { id: 'home', label: 'Trang Chủ', icon: Home, show: normalizeRoleName(currentUser?.role) === 'QS TRUONG' || normalizeRoleName(currentUser?.role) === 'ADMIN' },
-        { id: 'dashboard', label: 'Bảng Thu - Chi', icon: LayoutDashboard, show: canViewDashboard && !isKeToanThue },
+        { id: 'dashboard', label: 'Bảng Thu - Chi', icon: LayoutDashboard, show: false /* tạm ẩn tab Bảng Thu - Chi */ },
         { id: 'expense-summary', label: 'Báo Cáo Lợi Nhuận', icon: PieChart, show: canViewReports && !isKeToanThue && !['GS', 'GIÁM SÁT'].includes(currentUser?.role?.toUpperCase()) },
+        { id: 'revenue-cost', label: 'Báo cáo tháng', icon: Receipt, show: canViewReports && !isKeToanThue && !['GS', 'GIÁM SÁT'].includes(currentUser?.role?.toUpperCase()) },
         { id: 'history', label: 'Lịch sử chi tiền', icon: History, show: canViewReports && !['GS', 'GIÁM SÁT'].includes(currentUser?.role?.toUpperCase()) },
         { id: 'input', label: 'Nhập Liệu Thu/Chi', icon: PlusCircle, show: canInputData && !isThuKy && !isKeToanThue, locked: systemConfig?.input_data && currentUser?.role !== 'ADMIN' },
         { id: 'partner-debts', label: 'Công Nợ', icon: ClipboardList, show: (canInputData || isThuKy) && !isKeToanThue, badge: pendingDebtsCount > 0 ? pendingDebtsCount : null },

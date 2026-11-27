@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { FileSignature, CheckCircle2, Clock, XCircle, DollarSign, Coins, User, FileText, Send, Check, X, Trash2, Tag, Archive, AlertCircle, Search, Printer, RotateCcw, Plus, Calendar, Paperclip, ExternalLink } from 'lucide-react';
+import { FileSignature, CheckCircle2, Clock, XCircle, DollarSign, Coins, User, FileText, Send, Check, X, Trash2, Tag, Archive, AlertCircle, Search, Printer, RotateCcw, Plus, Calendar, Paperclip, ExternalLink, Edit3 } from 'lucide-react';
 import { formatCurrency, docSoTiengViet, formatDateVN, formatDateTimeVN, EXPENSE_CATEGORIES, parseVietnameseNumber } from '@/lib/utils';
 import { supabase } from '@/lib/supabase';
 import ConfirmModal from './ConfirmModal';
@@ -419,16 +419,24 @@ export default function ApprovalWorkflow({
             }
         }
 
+        // QS/ADMIN sửa trực tiếp: giữ nguyên trạng thái, người lập và các trường đã có (chữ ký QS...)
+        const editingItem = editingId ? dnttList.find(d => d.id === editingId) : null;
+        const isDirectEdit = !!editingItem && canEditAnyDntt && editingItem.status !== STATUSES.REJECTED;
+        let existingParsed = {};
+        if (isDirectEdit) {
+            try { existingParsed = typeof editingItem.reason === 'string' ? JSON.parse(editingItem.reason || '{}') : (editingItem.reason || {}); } catch (err) { existingParsed = {}; }
+        }
+
         const payload = {
             doc_type: cleanedDnttData.docType,
             project_name: cleanedDnttData.project,
             recipient: cleanedDnttData.recipient,
             total_amount: finalTotalAmount,
-            reason: JSON.stringify(cleanedDnttData)
+            reason: JSON.stringify(isDirectEdit ? { ...existingParsed, ...cleanedDnttData } : cleanedDnttData)
         };
 
         if (editingId && onUpdateDNTT) {
-            await onUpdateDNTT(editingId, payload);
+            await onUpdateDNTT(editingId, payload, { keepStatus: isDirectEdit });
         } else {
             await onAddDNTT(payload);
         }
@@ -811,7 +819,14 @@ export default function ApprovalWorkflow({
     const canApproveQS = isAdminOrManager || ['QS', 'QS TRƯỞNG'].includes(userRole);
     const canApproveKT = isAdminOrManager || ['KẾ TOÁN', 'KẾ TOÁN THUẾ', 'KẾ TOÁN TỔNG HỢP', 'KẾ TOÁN VẬT TƯ', 'KẾ TOÁN CHI PHÍ', 'QS', 'QS TRƯỞNG'].includes(userRole);
     const isKeToan = ['KẾ TOÁN', 'KẾ TOÁN THUẾ', 'KẾ TOÁN TỔNG HỢP', 'KẾ TOÁN VẬT TƯ', 'KẾ TOÁN CHI PHÍ'].includes(userRole);
+    // QS & ADMIN được sửa trực tiếp mọi thông tin phiếu (chưa chi tiền) mà không cần từ chối rồi gửi lại
+    const canEditAnyDntt = ['ADMIN', 'QS', 'QS TRƯỞNG'].includes(userRole);
     const canPay = canApproveKT || userRole === 'THƯ KÝ';
+    const editingItemForm = editingId ? dnttList.find(d => d.id === editingId) : null;
+    const isDirectEditForm = !!editingItemForm && canEditAnyDntt && editingItemForm.status !== STATUSES.REJECTED;
+    // Khi sửa phiếu của người khác: chữ ký/tên NGƯỜI ĐỀ NGHỊ vẫn là người lập phiếu
+    const formCreatorUsername = editingItemForm?.created_by || currentUser?.username;
+    const formCreator = (currentUser?.username === formCreatorUsername ? currentUser : usersList?.find(u => u.username === formCreatorUsername)) || currentUser;
     const canAccount = canApproveKT;
     const showApproveButtons = activeTab === 'approvals' || userRole === 'ADMIN' || canApproveKT;
 
@@ -887,13 +902,13 @@ export default function ApprovalWorkflow({
                 </div>
                 <div className="flex flex-wrap gap-2 w-full sm:w-auto justify-start sm:justify-end">
                     <button 
-                        onClick={() => setView('list')}
+                        onClick={() => { if (editingId) resetDnttForm(); setView('list'); }}
                         className={`px-4 py-2 rounded-lg font-bold transition ${view === 'list' ? 'bg-slate-800 text-white shadow-lg' : 'bg-white border text-slate-600 hover:bg-slate-50'}`}
                     >
                         Danh sách phiếu
                     </button>
                     <button 
-                        onClick={() => setView('create')}
+                        onClick={() => { if (view !== 'create' || editingId) resetDnttForm(); setView('create'); }}
                         className={`px-4 py-2 rounded-lg font-bold transition ${view === 'create' ? 'bg-blue-600 text-white shadow-lg' : 'bg-white border text-blue-600 hover:bg-blue-50'}`}
                     >
                         Tạo phiếu mới
@@ -1059,10 +1074,10 @@ export default function ApprovalWorkflow({
                     )}
                     <div className="grid grid-cols-4 gap-2 text-center font-bold font-sans mt-8">
                         {(() => {
-                            const isAdmin = currentUser?.role?.toUpperCase() === 'ADMIN' || currentUser?.username === 'admin' || currentUser?.username?.toUpperCase() === 'ADMIN';
+                            const isAdmin = formCreator?.role?.toUpperCase() === 'ADMIN' || formCreator?.username === 'admin' || formCreator?.username?.toUpperCase() === 'ADMIN';
                             const roleLabel = dnttData.docType === 'TTL' ? 'CHT' : 'NGƯỜI ĐỀ NGHỊ';
 
-                            if (isAdmin && currentUser?.username === 'admin') {
+                            if (isAdmin && formCreator?.username === 'admin') {
                                 return (
                                     <div className="flex flex-col items-center">
                                         <div>{roleLabel}</div>
@@ -1071,15 +1086,15 @@ export default function ApprovalWorkflow({
                                 );
                             }
 
-                            const fullName = currentUser?.name || '';
+                            const fullName = formCreator?.name || formCreator?.full_name || '';
                             const sigName = fullName ? fullName.trim().split(' ').pop() : '';
 
                             return (
                                 <div className="flex flex-col items-center">
                                     <div>{roleLabel}</div>
                                     <div className="h-24 flex items-center justify-center">
-                                        {currentUser?.signature_url ? (
-                                            <img src={currentUser.signature_url} className="h-20 object-contain mix-blend-multiply" style={{ filter: 'grayscale(100%) contrast(300%) brightness(130%)' }} alt="Chữ ký" />
+                                        {formCreator?.signature_url ? (
+                                            <img src={formCreator.signature_url} className="h-20 object-contain mix-blend-multiply" style={{ filter: 'grayscale(100%) contrast(300%) brightness(130%)' }} alt="Chữ ký" />
                                         ) : sigName ? (
                                             <div className="font-['Allura',_cursive] text-4xl text-blue-700 italic opacity-80" style={{ transform: 'rotate(-5deg)' }}>
                                                 {sigName}
@@ -1193,7 +1208,7 @@ export default function ApprovalWorkflow({
                             Hủy bỏ
                         </button>
                         <button onClick={handleSubmit} disabled={isLoading} className="bg-blue-600 text-white font-bold py-2.5 px-6 rounded-xl shadow-lg hover:bg-blue-700 transition w-full sm:flex-1 flex items-center justify-center gap-2">
-                            <Send size={18} /> LƯU & GỬI DUYỆT
+                            <Send size={18} /> {isDirectEditForm ? 'LƯU THAY ĐỔI' : 'LƯU & GỬI DUYỆT'}
                         </button>
                     </div>
                 </div>
@@ -1348,6 +1363,11 @@ export default function ApprovalWorkflow({
                                                     onUpdateStatus(item.id, item.doc_type === 'Đơn Vật Tư' ? STATUSES.PAID : STATUSES.APPROVED);
                                                     openPrintPreview(item);
                                                 }} className="flex-1 lg:flex-none whitespace-nowrap bg-purple-600 text-white px-3 sm:px-6 py-2 rounded-xl font-bold hover:bg-purple-700 transition flex items-center gap-1.5 sm:gap-2 justify-center shadow-lg shadow-purple-600/20"><Printer size={18}/> Chưa in</button>
+                                            )}
+                                            {canEditAnyDntt && item.doc_type !== 'Đơn Vật Tư' && ![STATUSES.REJECTED, STATUSES.DRAFT, STATUSES.PAID, STATUSES.ACCOUNTED].includes(item.status) && (
+                                                <button onClick={() => handleEditItem(item)} className="flex-1 lg:flex-none whitespace-nowrap bg-teal-50 text-teal-600 px-3 sm:px-6 py-2 rounded-xl font-bold hover:bg-teal-600 hover:text-white transition flex items-center gap-1.5 sm:gap-2 justify-center border border-teal-100" title="Sửa trực tiếp phiếu, không cần từ chối">
+                                                    <Edit3 size={18}/> Sửa
+                                                </button>
                                             )}
                                             {item.status === STATUSES.REJECTED && (currentUser?.username === item.created_by || currentUser?.role?.toUpperCase() === 'ADMIN') && (
                                                 <button onClick={() => handleEditItem(item)} className="flex-1 lg:flex-none whitespace-nowrap bg-teal-50 text-teal-600 px-3 sm:px-6 py-2 rounded-xl font-bold hover:bg-teal-600 hover:text-white transition flex items-center gap-1.5 sm:gap-2 justify-center border border-teal-100">

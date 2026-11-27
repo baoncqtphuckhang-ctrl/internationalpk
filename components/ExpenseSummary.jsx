@@ -1,12 +1,20 @@
 'use client';
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { PieChart, Download, Copy, Search, Printer, EyeOff, Eye, Filter, ChevronDown, Wallet, BarChart3, CalendarDays } from 'lucide-react';
+import { Download, Copy, Search, Printer, EyeOff, Eye, Filter, ChevronDown, Wallet, BarChart3, CalendarDays } from 'lucide-react';
 import { formatCurrency, parseVietnameseNumber, EXPENSE_CATEGORIES, toMonthKey } from '@/lib/utils';
 
 // Các mã không liên quan đến chi phí công trình, không hiển thị & không cộng vào Tổng chi phí
 const EXCLUDED_CODES = ['811', '131'];
 const SUMMARY_CATEGORIES = EXPENSE_CATEGORIES.filter(c => !EXCLUDED_CODES.includes(c.code));
+
+// Chế độ gộp: Nhân công - Vật tư - Lương kĩ thuật - Còn lại (tất cả mã khác)
+const GROUPED_DEFS = [
+    { id: 'G622', name: 'Nhân công', codes: ['622'], label: '622' },
+    { id: 'G621', name: 'Vật tư', codes: ['621'], label: '621' },
+    { id: 'G6427', name: 'Lương kĩ thuật', codes: ['6427'], label: '6427' },
+    { id: 'G6417.3', name: 'Chi phí gửi', codes: ['6417.3'], label: '6417.3' },
+];
 
 export default function ExpenseSummary({ projects, projectDetails = {}, transactions = [], dashboardData = [], incomeMonthEntries = [], handleCopyTable, exportTableToExcel, onProjectDoubleClick, handleSaveTransactionValue }) {
     const [filterText, setFilterText] = useState('');
@@ -22,6 +30,37 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
     const [monthFilter, setMonthFilter] = useState('');
     const formatMonthLabel = (m) => { const [y, mo] = m.split('-'); return `Tháng ${Number(mo)}/${y}`; };
     const reportTitle = (isProduction ? 'Báo Cáo Sản Lượng' : 'Báo Cáo Dòng Tiền') + (monthFilter ? ' ' + formatMonthLabel(monthFilter) : '');
+    // Nhóm dòng thông tin hợp đồng ở đầu bảng: thu gọn cả nhóm (dropdown) hoặc ẩn từng dòng
+    const [topOpen, setTopOpen] = useState(true);
+    const [hiddenTopRows, setHiddenTopRows] = useState([]);
+    useEffect(() => {
+        try {
+            const o = localStorage.getItem('expense_top_open');
+            if (o !== null) setTopOpen(o === '1');
+            const h = JSON.parse(localStorage.getItem('expense_hidden_top_rows') || '[]');
+            if (Array.isArray(h)) setHiddenTopRows(h);
+        } catch (e) {}
+    }, []);
+    const toggleTopOpen = () => setTopOpen(prev => { const n = !prev; try { localStorage.setItem('expense_top_open', n ? '1' : '0'); } catch (e) {} return n; });
+    const toggleTopRow = (key) => setHiddenTopRows(prev => {
+        const n = prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key];
+        try { localStorage.setItem('expense_hidden_top_rows', JSON.stringify(n)); } catch (e) {}
+        return n;
+    });
+    const TOP_ROWS = [
+        { key: 'contract', label: 'Giá trị HĐ', color: 'text-sky-700', getValue: (p) => { const r = dashboardData.find(i => i.project === p); return r ? Math.round((r.totalContractAndPlhd || 0) / 1.08) : 0; } },
+        { key: 'advance', label: 'Tạm ứng', color: 'text-amber-600', getValue: (p) => { const r = dashboardData.find(i => i.project === p); return r ? (r.advanceValue || 0) : 0; } },
+    ];
+    const [costOpen, setCostOpen] = useState(true);
+    useEffect(() => {
+        try { const c = localStorage.getItem('expense_cost_open'); if (c !== null) setCostOpen(c === '1'); } catch (e) {}
+    }, []);
+    const toggleCostOpen = () => setCostOpen(prev => { const n = !prev; try { localStorage.setItem('expense_cost_open', n ? '1' : '0'); } catch (e) {} return n; });
+    const [groupMode, setGroupMode] = useState(false);
+    useEffect(() => {
+        try { setGroupMode(localStorage.getItem('expense_group_mode') === '1'); } catch (e) {}
+    }, []);
+    const changeGroupMode = (v) => { setGroupMode(v); try { localStorage.setItem('expense_group_mode', v ? '1' : '0'); } catch (e) {} };
     const getTxMonth = (t) => toMonthKey(t.accounting_date || t.date);
 
     // Danh sách tháng có dữ liệu (mới nhất trước)
@@ -63,7 +102,6 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                 const parsed = JSON.parse(storedHidden);
                 if (Array.isArray(parsed) && parsed.length > 0) {
                     setHiddenProjects(parsed);
-                    setShowHiddenList(true);
                 }
             } catch (e) {
                 console.error("Error parsing hidden projects from local storage");
@@ -97,7 +135,6 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
             const isHidden = prev.includes(projectName);
             let next;
             if (!isHidden) {
-                setShowHiddenList(true);
                 next = [...prev, projectName];
             } else {
                 next = prev.filter(p => p !== projectName);
@@ -168,6 +205,21 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
         });
     }, [filteredData]);
 
+    const displayRows = useMemo(() => {
+        if (!groupMode) return transposedRows;
+        const mainCodes = GROUPED_DEFS.flatMap(g => g.codes);
+        const sumRows = (rows, category) => {
+            const out = { category, total: 0 };
+            filteredData.forEach(d => { out[d.project] = rows.reduce((a, r) => a + (r[d.project] || 0), 0); });
+            out.total = rows.reduce((a, r) => a + r.total, 0);
+            return out;
+        };
+        const groups = GROUPED_DEFS.map(g => sumRows(transposedRows.filter(r => g.codes.includes(r.category.code)), { code: g.label, name: g.name }));
+        const others = transposedRows.filter(r => !mainCodes.includes(r.category.code));
+        groups.push(sumRows(others, { code: 'Vật tư phụ, vận chuyển, hồ sơ CN...', name: 'Còn lại', title: others.map(r => r.category.name).join(', ') }));
+        return groups;
+    }, [groupMode, transposedRows, filteredData]);
+
     const transposedTotals = useMemo(() => {
         const t = { total: 0 };
         filteredData.forEach(d => {
@@ -179,14 +231,56 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
 
     return (
         <div className="animate-in fade-in duration-500">
-            <header className="mb-6 flex flex-col lg:flex-row justify-between items-start lg:items-end gap-4">
-                <div>
-                    <h2 className="text-2xl font-bold text-slate-800 flex items-center gap-2">
-                        <PieChart className="text-blue-600" /> Báo Cáo Lợi Nhuận <span className="text-base font-bold text-blue-600">— {reportTitle}</span>
-                    </h2>
-                    <p className="text-slate-500 text-sm mt-1">Phân tích chi tiết các khoản chi theo từng mã chi phí cho các công trình. (Nhấp đúp vào dòng để xem chi tiết)</p>
-                </div>
+            <header className="mb-3 flex justify-end">
                 <div className="flex flex-wrap gap-2 w-full lg:w-auto relative">
+                    <div className="flex items-center gap-2 bg-white border border-slate-300 rounded-lg px-3 py-1.5 shadow-sm w-full sm:w-56">
+                        <Search size={15} className="text-slate-400 shrink-0" />
+                        <input
+                            type="text"
+                            value={filterText}
+                            onChange={(e) => setFilterText(e.target.value)}
+                            placeholder="Tìm công trình (cách nhau dấu phẩy)"
+                            title="Nhập nhiều công trình cách nhau bằng dấu phẩy ,"
+                            className="bg-transparent outline-none text-sm font-medium text-slate-700 w-full"
+                        />
+                    </div>
+                    {hiddenProjects.length > 0 && (
+                        <div className="relative">
+                            <button
+                                onClick={() => setShowHiddenList(prev => !prev)}
+                                className="flex items-center gap-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-sm px-3 py-2 rounded-lg font-bold transition-all shadow-sm h-full"
+                                title="Danh sách công trình đã ẩn"
+                            >
+                                <EyeOff size={15} /> Đã ẩn ({hiddenProjects.length})
+                            </button>
+                            {showHiddenList && (<>
+                                <div className="fixed inset-0 z-40" onClick={() => setShowHiddenList(false)}></div>
+                                <div className="absolute right-0 top-full mt-2 w-72 bg-white border border-slate-200 rounded-xl shadow-xl z-50 flex flex-col max-h-80 animate-in fade-in slide-in-from-top-2 duration-150">
+                                    <div className="p-2 border-b flex items-center justify-between gap-2">
+                                        <span className="text-xs font-bold text-slate-600">Công trình đã ẩn</span>
+                                        <button
+                                            onClick={() => { setHiddenProjects([]); setShowHiddenList(false); try { localStorage.setItem('expense_hidden_projects', '[]'); } catch (e) {} }}
+                                            className="text-xs text-blue-600 hover:text-blue-800 font-bold"
+                                        >
+                                            Hiện tất cả
+                                        </button>
+                                    </div>
+                                    <div className="overflow-y-auto p-1.5 flex flex-col gap-0.5 custom-scrollbar">
+                                        {hiddenProjects.map(p => (
+                                            <button key={p} onClick={() => toggleHideProject(p)} className="flex items-center justify-between gap-2 text-left px-2 py-1.5 rounded-lg hover:bg-slate-100 text-sm font-medium text-slate-700" title="Bấm để hiện lại">
+                                                <span className="truncate">{p}</span>
+                                                <Eye size={14} className="text-slate-400 shrink-0" />
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            </>)}
+                        </div>
+                    )}
+                    <div className="flex rounded-lg border border-slate-300 bg-white p-0.5 shadow-sm" title="Cách hiển thị các mã chi phí">
+                        <button onClick={() => changeGroupMode(false)} className={`px-3 py-1.5 rounded-md font-bold text-sm transition ${!groupMode ? 'bg-slate-800 text-white shadow' : 'text-slate-600 hover:bg-slate-100'}`}>Đủ mã CP</button>
+                        <button onClick={() => changeGroupMode(true)} className={`px-3 py-1.5 rounded-md font-bold text-sm transition ${groupMode ? 'bg-slate-800 text-white shadow' : 'text-slate-600 hover:bg-slate-100'}`}>Gộp nhóm</button>
+                    </div>
                     <div className="flex rounded-lg border border-slate-300 bg-white p-0.5 shadow-sm">
                         <button
                             onClick={() => changeReportType('cashflow')}
@@ -302,41 +396,7 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                 </div>
             </header>
 
-            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden" style={{ height: 'calc(100vh - 160px)', minHeight: '400px', display: 'flex', flexDirection: 'column' }}>
-                <div className="p-4 border-b bg-slate-50 flex flex-col gap-3 flex-shrink-0">
-                    <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 flex-1">
-                            <Search size={18} className="text-slate-400" />
-                            <input 
-                                type="text" 
-                                value={filterText}
-                                onChange={(e) => setFilterText(e.target.value)}
-                                placeholder="Tìm kiếm công trình (nhập nhiều dự án cách nhau bằng dấu phẩy ,)..."
-                                className="bg-transparent outline-none font-bold text-slate-700 w-full"
-                            />
-                        </div>
-                        {hiddenProjects.length > 0 && (
-                            <button 
-                                onClick={() => setShowHiddenList(prev => !prev)}
-                                className="flex items-center gap-1.5 bg-slate-200 hover:bg-slate-300 text-slate-700 text-xs px-2.5 py-1.5 rounded-lg font-bold transition-all shadow-sm"
-                                title={showHiddenList ? "Ẩn danh sách đã ẩn" : "Hiện danh sách đã ẩn"}
-                            >
-                                {showHiddenList ? <Eye size={14} /> : <EyeOff size={14} />}
-                                <span>Đã ẩn ({hiddenProjects.length})</span>
-                            </button>
-                        )}
-                    </div>
-                    {hiddenProjects.length > 0 && showHiddenList && (
-                        <div className="flex items-center gap-2 flex-wrap mt-1 animate-in slide-in-from-top-1 duration-200">
-                            <span className="text-xs text-slate-500 font-medium">Đã ẩn:</span>
-                            {hiddenProjects.map(p => (
-                                <span key={p} onClick={() => toggleHideProject(p)} className="inline-flex items-center gap-1 bg-white border border-slate-200 shadow-sm text-slate-700 text-[10px] px-2 py-1 rounded-md font-bold cursor-pointer hover:bg-slate-100 transition-colors">
-                                    {p} <span className="text-slate-400 hover:text-red-500 font-bold ml-1">×</span>
-                                </span>
-                            ))}
-                        </div>
-                    )}
-                </div>
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden" style={{ height: 'calc(100vh - 120px)', minHeight: '400px', display: 'flex', flexDirection: 'column' }}>
                 <div className="overflow-auto custom-scrollbar flex-1" style={{ overflowX: 'auto', overflowY: 'auto' }}>
                     <table id="expense-table" className="w-full text-left text-sm border-collapse">
                         <thead>
@@ -369,12 +429,54 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
                             </tr>
                         </thead>
                         <tbody>
-                            {transposedRows.map((row) => (
+                            <tr className="bg-slate-200 border-b border-slate-300 cursor-pointer select-none" onClick={toggleTopOpen}>
+                                <td className="p-2 px-3 border-r border-slate-300 font-bold sticky left-0 bg-slate-200 z-10 text-slate-700 text-[11px] uppercase w-[180px] min-w-[180px] max-w-[180px]">
+                                    <span className="flex items-center gap-1"><ChevronDown size={14} className={`transition-transform ${topOpen ? '' : '-rotate-90'}`} /> Thông tin hợp đồng</span>
+                                </td>
+                                {filteredData.map(d => (<td key={d.project} data-excel-value="" className="border-r border-slate-300 w-[150px] min-w-[150px] max-w-[200px]"></td>))}
+                                <td className="empty-column"></td>
+                            </tr>
+                            {topOpen && TOP_ROWS.filter(r => !hiddenTopRows.includes(r.key)).map(r => (
+                                <tr key={r.key} className="border-b bg-white hover:bg-blue-50 group/top">
+                                    <td className="p-3 border-r border-slate-100 font-bold sticky left-0 bg-white z-10 text-slate-800 w-[180px] min-w-[180px] max-w-[180px] leading-tight">
+                                        <div className="flex items-start justify-between gap-1">
+                                            <span>{r.label}</span>
+                                            <button onClick={() => toggleTopRow(r.key)} className="opacity-0 group-hover/top:opacity-100 p-1 text-slate-400 hover:text-red-500 rounded bg-white border border-slate-200 shrink-0" title="Ẩn dòng này"><EyeOff size={12} /></button>
+                                        </div>
+                                    </td>
+                                    {filteredData.map(d => {
+                                        const v = r.getValue(d.project);
+                                        return (
+                                            <td key={d.project} data-excel-value={v !== 0 ? v : ''} className="p-3 border-r border-slate-100 text-right w-[150px] min-w-[150px] max-w-[200px]">
+                                                {v !== 0 ? <span className={`font-bold ${r.color}`}>{formatCurrency(v)}</span> : '-'}
+                                            </td>
+                                        );
+                                    })}
+                                    <td className="p-3 border-slate-100 w-full empty-column"></td>
+                                </tr>
+                            ))}
+                            {topOpen && hiddenTopRows.length > 0 && (
+                                <tr className="bg-slate-50 border-b">
+                                    <td colSpan={filteredData.length + 2} className="p-1.5 px-3 text-[11px] text-slate-500 sticky left-0">
+                                        Đã ẩn: {TOP_ROWS.filter(r => hiddenTopRows.includes(r.key)).map(r => (
+                                            <button key={r.key} onClick={() => toggleTopRow(r.key)} className="ml-1 inline-flex items-center gap-1 bg-white border border-slate-200 rounded px-2 py-0.5 font-bold hover:bg-slate-100"><Eye size={11} /> {r.label}</button>
+                                        ))}
+                                    </td>
+                                </tr>
+                            )}
+                            <tr className="bg-slate-200 border-b border-slate-300 cursor-pointer select-none" onClick={toggleCostOpen}>
+                                <td className="p-2 px-3 border-r border-slate-300 font-bold sticky left-0 bg-slate-200 z-10 text-slate-700 text-[11px] uppercase w-[180px] min-w-[180px] max-w-[180px]">
+                                    <span className="flex items-center gap-1"><ChevronDown size={14} className={`transition-transform ${costOpen ? '' : '-rotate-90'}`} /> Thông tin chi phí</span>
+                                </td>
+                                {filteredData.map(d => (<td key={d.project} data-excel-value="" className="border-r border-slate-300 w-[150px] min-w-[150px] max-w-[200px]"></td>))}
+                                <td className="empty-column"></td>
+                            </tr>
+                            {costOpen && displayRows.map((row) => (
                                 <tr 
                                     key={row.category.code} 
                                     className="border-b transition bg-white even:bg-slate-100 hover:bg-blue-50"
                                 >
-                                    <td className="p-3 border-r border-slate-100 font-bold sticky left-0 bg-inherit z-10 text-slate-800 w-[180px] min-w-[180px] max-w-[180px]" title={row.category.name}>
+                                    <td className="p-3 border-r border-slate-100 font-bold sticky left-0 bg-inherit z-10 text-slate-800 w-[180px] min-w-[180px] max-w-[180px]" title={row.category.title || row.category.name}>
                                         {row.category.name}
                                         <div className="text-[10px] text-slate-500 font-normal mt-0.5 leading-tight">{row.category.code}</div>
                                     </td>

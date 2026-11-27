@@ -180,6 +180,28 @@ export default function EmployeeSalary({ currentUser, usersList = [], projects =
     
     const [hiddenCols, setHiddenCols] = useState([]);
     const [showColumnToggle, setShowColumnToggle] = useState(false);
+    // Nhóm cột PHỤ CẤP (giữ xe, son phấn, trọ, laptop): mở rộng hoặc thu gọn thành 1 cột tổng
+    const [allowOpen, setAllowOpen] = useState(true);
+    useEffect(() => {
+        try { const v = localStorage.getItem('salary_allowance_open'); if (v !== null) setAllowOpen(v === '1'); } catch (e) {}
+    }, []);
+    const [coreOpen, setCoreOpen] = useState(true);
+    useEffect(() => {
+        try { const v = localStorage.getItem('salary_core_open'); if (v !== null) setCoreOpen(v === '1'); } catch (e) {}
+    }, []);
+    const [dnOpen, setDnOpen] = useState(true);
+    const [nldOpen, setNldOpen] = useState(true);
+    useEffect(() => {
+        try {
+            const a = localStorage.getItem('salary_dn_open'); if (a !== null) setDnOpen(a === '1');
+            const b = localStorage.getItem('salary_nld_open'); if (b !== null) setNldOpen(b === '1');
+        } catch (e) {}
+    }, []);
+    const toggleDnOpen = () => setDnOpen(prev => { const n = !prev; try { localStorage.setItem('salary_dn_open', n ? '1' : '0'); } catch (e) {} return n; });
+    const toggleNldOpen = () => setNldOpen(prev => { const n = !prev; try { localStorage.setItem('salary_nld_open', n ? '1' : '0'); } catch (e) {} return n; });
+    const toggleCoreOpen = () => setCoreOpen(prev => { const n = !prev; try { localStorage.setItem('salary_core_open', n ? '1' : '0'); } catch (e) {} return n; });
+    const toggleAllowOpen = () => setAllowOpen(prev => { const n = !prev; try { localStorage.setItem('salary_allowance_open', n ? '1' : '0'); } catch (e) {} return n; });
+    const allowSum = (o) => (Number(o?.parking_allowance) || 0) + (Number(o?.makeup_allowance) || 0) + (Number(o?.gondola_allowance) || 0) + (Number(o?.laptop_allowance) || 0);
 
     const toggleColVisibility = (colKey) => {
         setHiddenCols(prev => prev.includes(colKey) ? prev.filter(c => c !== colKey) : [...prev, colKey]);
@@ -2040,23 +2062,36 @@ export default function EmployeeSalary({ currentUser, usersList = [], projects =
         });
         let localStt = 0;
         return (
-<div className={`overflow-x-auto custom-scrollbar pb-4`} style={{ maxHeight: 'calc(100vh - 200px)' }}>
+<div className={`overflow-x-auto custom-scrollbar`} style={{ maxHeight: 'calc(100vh - 200px)' }}>
         {tabToRender === 'salary' ? (
     <table id={`salary-table-${period}`} className={`w-full text-xs border-collapse whitespace-nowrap min-w-max ${tableReadOnly ? 'pointer-events-none' : ''}`}>
         <thead className="bg-slate-100 sticky top-0 z-30 shadow-sm">
             <tr>
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-10">STT</th>
                 <th rowSpan="2" className="border border-slate-300 p-2 text-center font-bold text-slate-700 min-w-[150px] sticky left-0 z-40 bg-slate-100">HỌ VÀ TÊN</th>
+                <th rowSpan="2" onClick={toggleCoreOpen} title={coreOpen ? 'Bấm để thu gọn Lương chính, Điện thoại, Phụ cấp' : 'Bấm để mở rộng Lương chính, Điện thoại, Phụ cấp'} className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-24 cursor-pointer select-none hover:bg-slate-200">{coreOpen ? '◂' : '▸'} TỔNG THU NHẬP<br/><span className="text-[10px] text-slate-500">(5)</span></th>
+                {coreOpen && (<>
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-24">LƯƠNG CHÍNH<br/><span className="text-[10px] text-slate-500">(1)</span></th>
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-20">ĐIỆN THOẠI<br/><span className="text-[10px] text-slate-500">(2)</span></th>
-                <th colSpan="4" className="border border-slate-300 p-1 text-center font-bold text-slate-700">PHỤ CẤP</th>
-                <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-24">TỔNG THU NHẬP<br/><span className="text-[10px] text-slate-500">(5)</span></th>
+                {allowOpen ? (
+                    <th colSpan="4" onClick={toggleAllowOpen} title="Bấm để thu gọn" className="border border-slate-300 p-1 text-center font-bold text-slate-700 cursor-pointer select-none hover:bg-slate-200 print:cursor-default">▾ PHỤ CẤP</th>
+                ) : (
+                    <th rowSpan="2" onClick={toggleAllowOpen} title="Bấm để mở rộng (Giữ xe, Son phấn, Trọ, Laptop)" className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-20 cursor-pointer select-none hover:bg-slate-200">▸ PHỤ CẤP<br/><span className="text-[10px] text-slate-500">(3+4+5+LT)</span></th>
+                )}
+                </>)}
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 bg-amber-50 w-16">NC<br/>THỰC TẾ<br/><span className="text-[10px] text-slate-500">(6)</span></th>
-                <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 bg-amber-50 w-16">CÔNG<br/>CHUẨN<br/><span className="text-[10px] text-slate-500">(7)</span></th>
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-24">TỔNG LƯƠNG<br/>THỰC TẾ<br/><span className="text-[10px] text-slate-500">(8)</span></th>
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 bg-blue-50 w-24">LƯƠNG ĐÓNG<br/>BHXH</th>
-                <th colSpan="5" className="border border-slate-300 p-1 text-center font-bold text-slate-700">CÁC KHOẢN PHÍ TÍNH VÀO CHI PHÍ DN</th>
-                <th colSpan="4" className="border border-slate-300 p-1 text-center font-bold text-slate-700">CÁC KHOẢN TRÍCH TRỪ VÀO LƯƠNG NLĐ</th>
+                {dnOpen ? (
+                    <th colSpan="5" onClick={toggleDnOpen} title="Bấm để thu gọn" className="border border-slate-300 p-1 text-center font-bold text-slate-700 cursor-pointer select-none hover:bg-slate-200">▾ CÁC KHOẢN PHÍ TÍNH VÀO CHI PHÍ DN</th>
+                ) : (
+                    <th rowSpan="2" onClick={toggleDnOpen} title="Bấm để mở rộng các khoản phí DN" className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-24 cursor-pointer select-none hover:bg-slate-200">▸ PHÍ DN<br/><span className="text-[10px] text-slate-500">(CỘNG)</span></th>
+                )}
+                {nldOpen ? (
+                    <th colSpan="4" onClick={toggleNldOpen} title="Bấm để thu gọn" className="border border-slate-300 p-1 text-center font-bold text-slate-700 cursor-pointer select-none hover:bg-slate-200">▾ CÁC KHOẢN TRÍCH TRỪ VÀO LƯƠNG NLĐ</th>
+                ) : (
+                    <th rowSpan="2" onClick={toggleNldOpen} title="Bấm để mở rộng các khoản trích trừ NLĐ" className="border border-slate-300 p-1 text-center font-bold text-slate-700 w-24 cursor-pointer select-none hover:bg-slate-200">▸ TRỪ LƯƠNG NLĐ<br/><span className="text-[10px] text-slate-500">(9)</span></th>
+                )}
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 bg-emerald-50 w-20">TẠM ỨNG<br/><span className="text-[10px] text-slate-500">(10)</span></th>
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 bg-emerald-50 w-20">TRỪ KHÁC<br/><span className="text-[10px] text-slate-500">(11)</span></th>
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 bg-emerald-50 w-20">CỘNG KHÁC<br/><span className="text-[10px] text-slate-500">(12)</span></th>
@@ -2071,21 +2106,27 @@ export default function EmployeeSalary({ currentUser, usersList = [], projects =
                 <th rowSpan="2" className="border border-slate-300 p-1 text-center font-bold text-slate-700 print:hidden w-24">THAO TÁC</th>
             </tr>
             <tr>
+                {coreOpen && allowOpen && (<>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">GIỮ XE (3)</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">SON PHẤN (4)</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">TRỌ (5)</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">LAPTOP</th>
+                </>)}
                 
+                {dnOpen && (<>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">BHXH 17%</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">BHYT 3%</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">TNLĐ, BNN 0.5%</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">BHTN 1%</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-20">CỘNG</th>
+                </>)}
                 
+                {nldOpen && (<>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">BHXH 8%</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">BHYT 1.5%</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-16">BHTN 1%</th>
                 <th className="border border-slate-300 p-1 text-center text-[10px] font-bold text-slate-600 w-20">TRỪ VÀO LƯƠNG NLĐ (9)</th>
+                </>)}
             </tr>
         </thead>
         <tbody>
@@ -2114,7 +2155,16 @@ export default function EmployeeSalary({ currentUser, usersList = [], projects =
                                     </select>
                                 )}
                             </td>
-                            <td colSpan={SALARY_COLUMNS.filter(c => isColVisible(c.key)).length} className="border border-slate-300"></td>
+                            {(() => {
+                                // Cột "Công chuẩn" đã bỏ: hiển thị công chuẩn trên dòng phòng ban (ô NC thực tế)
+                                const totalCols = SALARY_COLUMNS.filter(c => isColVisible(c.key)).length - 1 - (!coreOpen ? 6 : (allowOpen ? 0 : 3)) - (dnOpen ? 0 : 4) - (nldOpen ? 0 : 3);
+                                const beforeNc = 1 + (coreOpen ? 2 + (allowOpen ? 4 : 1) : 0);
+                                return (<>
+                                    <td colSpan={beforeNc} className="border border-slate-300"></td>
+                                    <td className="border border-slate-300 p-1 px-2 text-center font-bold text-amber-700 bg-amber-50/50 whitespace-nowrap" title="Công chuẩn của kỳ lương">Chuẩn: {periodStdDays}</td>
+                                    <td colSpan={Math.max(1, totalCols - beforeNc - 1)} className="border border-slate-300"></td>
+                                </>);
+                            })()}
                             <td className="border border-slate-300 p-1 text-center print:hidden pointer-events-auto">
                                 {isActive && !viewingHistoryId && (
                                     <div className="flex items-center justify-center gap-1">
@@ -2134,12 +2184,15 @@ export default function EmployeeSalary({ currentUser, usersList = [], projects =
                         <td className="border border-slate-300 p-0 sticky left-0 z-20 bg-white group-hover:bg-blue-50/50">
                             <input type="text" value={emp.name || ''} onChange={(e) => handleChange(emp.id, 'name', e.target.value)} className="w-full h-full p-1 px-2 outline-none bg-transparent" placeholder="Tên nhân viên..." />
                         </td>
+                        <td className="border border-slate-300 p-1 px-2 text-right font-bold bg-slate-50 text-slate-700">{formatCurrency(emp.calculated.total_income_5).replace('₫', '')}</td>
+                        {coreOpen && (<>
                         <td className="border border-slate-300 p-0">
                             <NumberInput value={emp.basic_salary} onChange={(val) => handleChange(emp.id, 'basic_salary', val)} className="w-full h-full p-1 px-2 outline-none bg-transparent text-right" />
                         </td>
                         <td className="border border-slate-300 p-0">
                             <NumberInput value={emp.phone_allowance} onChange={(val) => handleChange(emp.id, 'phone_allowance', val)} className="w-full h-full p-1 px-2 outline-none bg-transparent text-right" />
                         </td>
+                        {allowOpen ? (<>
                         <td className="border border-slate-300 p-0">
                             <NumberInput value={emp.parking_allowance} onChange={(val) => handleChange(emp.id, 'parking_allowance', val)} className="w-full h-full p-1 px-2 outline-none bg-transparent text-right" />
                         </td>
@@ -2152,15 +2205,13 @@ export default function EmployeeSalary({ currentUser, usersList = [], projects =
                         <td className="border border-slate-300 p-0">
                             <NumberInput value={emp.laptop_allowance} onChange={(val) => handleChange(emp.id, 'laptop_allowance', val)} className="w-full h-full p-1 px-2 outline-none bg-transparent text-right" />
                         </td>
-                        
-                        <td className="border border-slate-300 p-1 px-2 text-right font-bold bg-slate-50 text-slate-700">{formatCurrency(emp.calculated.total_income_5).replace('₫', '')}</td>
+                        </>) : (
+                            <td className="border border-slate-300 p-1 px-2 text-right text-slate-700 cursor-pointer" onClick={toggleAllowOpen} title="Tổng phụ cấp: giữ xe + son phấn + trọ + laptop">{formatCurrency(allowSum(emp)).replace('₫', '')}</td>
+                        )}
+                        </>)}
                         
                         <td className="border border-slate-300 p-1 px-2 text-center font-bold text-amber-700 bg-amber-50/50 cursor-pointer hover:bg-amber-100 transition" onClick={() => setActiveTab('attendance')}>
                             {emp.calculated.actual_days}
-                        </td>
-                        
-                        <td className="border border-slate-300 p-1 px-2 text-center font-bold text-amber-700 bg-amber-50/50">
-                            {periodStdDays}
                         </td>
                         
                         <td className="border border-slate-300 p-1 px-2 text-right font-bold text-slate-700">{formatCurrency(emp.calculated.total_actual_salary_8).replace('₫', '')}</td>
@@ -2169,19 +2220,23 @@ export default function EmployeeSalary({ currentUser, usersList = [], projects =
                             <NumberInput value={emp.insurance_salary} onChange={(val) => handleChange(emp.id, 'insurance_salary', val)} className="w-full h-full p-1 px-2 outline-none bg-transparent text-right font-bold text-blue-700" />
                         </td>
                         
+                        {dnOpen && (<>
                         <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-slate-500">{formatCurrency(emp.calculated.dn_bhxh).replace('₫', '')}</td>
                         <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-slate-500">{formatCurrency(emp.calculated.dn_bhyt).replace('₫', '')}</td>
                         <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-slate-500">{formatCurrency(emp.calculated.dn_tnld).replace('₫', '')}</td>
                         <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-slate-500">{formatCurrency(emp.calculated.dn_bhtn).replace('₫', '')}</td>
+                        </>)}
                         <td className="border border-slate-300 p-1 px-2 text-right text-[10px] font-bold text-slate-700">{formatCurrency(emp.calculated.dn_total).replace('₫', '')}</td>
                         
-                        <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-slate-500">{formatCurrency(emp.calculated.nld_bhxh).replace('₫', '')}</td>
-                        <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-slate-500">{formatCurrency(emp.calculated.nld_bhyt).replace('₫', '')}</td>
-                        <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-slate-500">{formatCurrency(emp.calculated.nld_bhtn).replace('₫', '')}</td>
-                        <td className="border border-slate-300 p-1 px-2 text-right text-[10px] font-bold bg-slate-50 text-slate-700">{formatCurrency(emp.calculated.nld_total_9).replace('₫', '')}</td>
+                        {nldOpen && (<>
+                        <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-red-500">{formatCurrency(emp.calculated.nld_bhxh).replace('₫', '')}</td>
+                        <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-red-500">{formatCurrency(emp.calculated.nld_bhyt).replace('₫', '')}</td>
+                        <td className="border border-slate-300 p-1 px-2 text-right text-[10px] text-red-500">{formatCurrency(emp.calculated.nld_bhtn).replace('₫', '')}</td>
+                        </>)}
+                        <td className="border border-slate-300 p-1 px-2 text-right text-[10px] font-bold bg-slate-50 text-red-600">{formatCurrency(emp.calculated.nld_total_9).replace('₫', '')}</td>
                         
                         <td className="border border-slate-300 p-0 bg-emerald-50/50">
-                            <NumberInput value={emp.advance} onChange={(val) => handleChange(emp.id, 'advance', val)} className="w-full h-full p-1 px-2 outline-none bg-transparent text-right text-emerald-700" />
+                            <NumberInput value={emp.advance} onChange={(val) => handleChange(emp.id, 'advance', val)} className="w-full h-full p-1 px-2 outline-none bg-transparent text-right text-red-600" />
                         </td>
                         <td className="border border-slate-300 p-0 bg-red-50/10">
                             <NumberInput value={emp.other_deductions} onChange={(val) => handleChange(emp.id, 'other_deductions', val)} className="w-full h-full p-1 px-2 outline-none bg-transparent text-right font-bold text-red-600" />
@@ -2278,28 +2333,37 @@ export default function EmployeeSalary({ currentUser, usersList = [], projects =
         <tfoot className="bg-slate-800 text-white font-bold sticky bottom-0 z-30 shadow-lg">
             <tr>
                 <td colSpan={2} className="border border-slate-700 p-2 text-center sticky left-0 bg-slate-800 z-40 shadow-[2px_0_5px_rgba(0,0,0,0.1)]">TỔNG CỘNG</td>
+                <td className="border border-slate-700 p-2 text-right text-amber-300">{formatCurrency(periodTotals.total_income_5).replace('₫', '')}</td>
+                {coreOpen && (<>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.basic_salary).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.phone_allowance).replace('₫', '')}</td>
+                {allowOpen ? (<>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.parking_allowance).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.makeup_allowance).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.gondola_allowance).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.laptop_allowance).replace('₫', '')}</td>
-                <td className="border border-slate-700 p-2 text-right text-amber-300">{formatCurrency(periodTotals.total_income_5).replace('₫', '')}</td>
-                <td className="border border-slate-700 p-2 text-center">-</td>
+                </>) : (
+                    <td className="border border-slate-700 p-2 text-right">{formatCurrency(allowSum(periodTotals)).replace('₫', '')}</td>
+                )}
+                </>)}
                 <td className="border border-slate-700 p-2 text-center">-</td>
                 <td className="border border-slate-700 p-2 text-right text-emerald-300">{formatCurrency(periodTotals.total_actual_salary_8).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right text-blue-300">{formatCurrency(periodTotals.insurance_salary).replace('₫', '')}</td>
+                {dnOpen && (<>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.dn_bhxh).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.dn_bhyt).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.dn_tnld).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.dn_bhtn).replace('₫', '')}</td>
+                </>)}
                 <td className="border border-slate-700 p-2 text-right text-amber-300">{formatCurrency(periodTotals.dn_total).replace('₫', '')}</td>
-                <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.nld_bhxh).replace('₫', '')}</td>
-                <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.nld_bhyt).replace('₫', '')}</td>
-                <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.nld_bhtn).replace('₫', '')}</td>
-                <td className="border border-slate-700 p-2 text-right text-amber-300">{formatCurrency(periodTotals.nld_total_9).replace('₫', '')}</td>
-                <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.advance).replace('₫', '')}</td>
-                <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.other_deductions).replace('₫', '')}</td>
+                {nldOpen && (<>
+                <td className="border border-slate-700 p-2 text-right text-red-300">{formatCurrency(periodTotals.nld_bhxh).replace('₫', '')}</td>
+                <td className="border border-slate-700 p-2 text-right text-red-300">{formatCurrency(periodTotals.nld_bhyt).replace('₫', '')}</td>
+                <td className="border border-slate-700 p-2 text-right text-red-300">{formatCurrency(periodTotals.nld_bhtn).replace('₫', '')}</td>
+                </>)}
+                <td className="border border-slate-700 p-2 text-right text-red-300">{formatCurrency(periodTotals.nld_total_9).replace('₫', '')}</td>
+                <td className="border border-slate-700 p-2 text-right text-red-300">{formatCurrency(periodTotals.advance).replace('₫', '')}</td>
+                <td className="border border-slate-700 p-2 text-right text-red-300">{formatCurrency(periodTotals.other_deductions).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right">{formatCurrency(periodTotals.other_additions).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right text-amber-300">{formatCurrency(periodTotals.overtime_pay).replace('₫', '')}</td>
                 <td className="border border-slate-700 p-2 text-right text-blue-300 text-sm">{formatCurrency(periodTotals.actual_receive).replace('₫', '')}</td>
