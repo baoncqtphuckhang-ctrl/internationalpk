@@ -53,6 +53,41 @@ const getIncomeType = (i) => {
     return metadata?.is_offset ? 'INCOME_INVOICE' : 'INCOME_REAL';
 };
 
+// Tổng tiền đã tạm ứng của 1 công trình từ các dòng thu (incomes) của công trình đó.
+// Đợt Tạm ứng có 2 bản ghi: dòng hóa đơn/HSTT (INCOME_INVOICE) và dòng thực nhận (INCOME_REAL),
+// cả hai đều mang actual_received_amount -> cộng cả hai sẽ bị gấp đôi. Ưu tiên dòng thực nhận.
+const calcAdvanceTotal = (projectIncomes) => {
+    const advanceIncomes = (projectIncomes || []).filter(i => {
+        const phaseLower = (i.phase || '').toLowerCase();
+        let isAdv = phaseLower.includes('tạm ứng') || phaseLower.includes('tam ung');
+        if (i.note) {
+            try {
+                const parsed = JSON.parse(i.note);
+                if (parsed?.is_advance) isAdv = true;
+            } catch(e) {}
+        }
+        return isAdv;
+    });
+    const realAdvanceIncomes = advanceIncomes.filter(i => getIncomeType(i) === 'INCOME_REAL');
+    const advanceSource = realAdvanceIncomes.length > 0 ? realAdvanceIncomes : advanceIncomes;
+    return advanceSource.reduce((sum, i) => {
+        let val = 0;
+        if (i.note) {
+            try {
+                const parsed = JSON.parse(i.note);
+                if (parsed && typeof parsed === 'object') {
+                    // HSTT = Thực tế + Cấn trừ
+                    val = (Number(parsed.actual_received_amount) || 0) + (Number(parsed.deduction_amount) || 0);
+                }
+            } catch(e) {}
+        }
+        if (val === 0) {
+            val = Number(i.post_tax_amount || i.amount) || 0;
+        }
+        return sum + val;
+    }, 0);
+};
+
 const getIncomeActualAmount = (income) => {
     try {
         const metadata = JSON.parse(income?.note || '{}');
@@ -1061,39 +1096,14 @@ export default function Home() {
                 }
             } catch(e) {}
             
-            const projectIncomes = (allowedIncomes || incomes || []).filter(i => i.project_name === p.name);
-            const advanceIncomes = projectIncomes.filter(i => {
-                const phaseLower = (i.phase || '').toLowerCase();
-                let isAdv = phaseLower.includes('tạm ứng') || phaseLower.includes('tam ung');
-                if (i.note) {
-                    try {
-                        const parsed = JSON.parse(i.note);
-                        if (parsed?.is_advance) isAdv = true;
-                    } catch(e) {}
-                }
-                return isAdv;
-            });
-            const actualAdvanceTotal = advanceIncomes.reduce((sum, i) => {
-                let val = 0;
-                if (i.note) {
-                    try {
-                        const parsed = JSON.parse(i.note);
-                        if (parsed && typeof parsed === 'object') {
-                            val = Number(parsed.actual_received_amount) || 0;
-                        }
-                    } catch(e) {}
-                }
-                if (val === 0) {
-                    val = Number(i.post_tax_amount || i.amount) || 0;
-                }
-                return sum + val;
-            }, 0);
+            // Giá trị tạm ứng dự phòng (từ hồ sơ công trình); số thực tế được tính lại theo incomes
+            // bằng useEffect ở dưới vì incomes có thể chưa tải xong tại thời điểm này.
+            const baseAdvance = (p.advance_value || 0) + subContractsAdvance;
 
-            const dynamicAdvanceValue = actualAdvanceTotal > 0 ? actualAdvanceTotal : ((p.advance_value || 0) + subContractsAdvance);
-            
-            details[p.name] = { 
+            details[p.name] = {
                 contractValueAfterTax: p.contract_value_after_tax,
-                advanceValue: dynamicAdvanceValue,
+                baseAdvance: baseAdvance,
+                advanceValue: baseAdvance,
                 debtToCollect: debtToCollect,
                 extraPlhdTotal: extraPlhdTotal,
                 subContractsAnnexesTotal: subContractsAnnexesTotal,
@@ -2741,7 +2751,26 @@ export default function Home() {
 
     const handleAccountDNTT = async (id, distribution) => {
         setIsLoading(true);
+        let previousStatus = null;
+        let claimedAccounting = false;
         try {
+            // Chiếm quyền hạch toán trước (chỉ 1 người đổi được sang ACCOUNTED) để không ghi trùng giao dịch
+            previousStatus = dnttList.find(item => item.id === id)?.status || null;
+            const { data: claimed, error: claimError } = await supabase
+                .from('approval_requests')
+                .update({ status: STATUSES.ACCOUNTED })
+                .eq('id', id)
+                .neq('status', STATUSES.ACCOUNTED)
+                .select('id');
+            if (claimError) throw claimError;
+            if (!claimed || claimed.length === 0) {
+                showToast('Phiếu này vừa được người khác hạch toán, không ghi trùng!', 'error');
+                loadedDataSourcesRef.current.delete('đề nghị thanh toán');
+                fetchApprovalRequestsData();
+                return;
+            }
+            claimedAccounting = true;
+
             if (distribution && distribution.length > 0) {
                 // 1. Chèn các dòng giao dịch vào transactions, đính kèm ID phiếu vào note để liên kết
                 const transactionRows = distribution.map(({ material_invoice_files, invoiceFiles, ...d }) => ({
@@ -2768,6 +2797,11 @@ export default function Home() {
             showToast('Đã hoàn tất phân bổ & hạch toán phiếu!');
         } catch (error) {
             console.error('HANDLE ACCOUNT DNTT ERROR', JSON.stringify(error));
+            // Hạch toán lỗi → trả phiếu về trạng thái cũ để thử lại
+            if (claimedAccounting && previousStatus) {
+                await supabase.from('approval_requests').update({ status: previousStatus }).eq('id', id);
+                setDnttList(prev => prev.map(item => item.id === id ? { ...item, status: previousStatus } : item));
+            }
             showToast('Lỗi khi hạch toán!', 'error');
         } finally {
             setIsLoading(false);
@@ -2990,13 +3024,33 @@ export default function Home() {
             const debtObj = typeof debtOrId === 'object' ? debtOrId : debts.find(d => d.id === id);
 
             if (isDebtDone(newStatus) && !isDebtDone(debtObj.status) && !isInformationalDebtNote(debtObj?.note)) {
-                const transData = buildDebtSettlementTransaction(debtObj, correspondingAccount);
-                const { error: transError } = await supabase.from('transactions').insert([transData]);
-                if (transError) throw transError;
+                // Chiếm quyền duyệt trước (so sánh-và-đổi trạng thái trên DB) để 2 người duyệt cùng lúc
+                // không tạo 2 bút toán: chỉ người đổi được trạng thái mới được ghi giao dịch.
+                const { data: claimed, error: claimError } = await supabase
+                    .from('partner_debts')
+                    .update({ status: newStatus })
+                    .eq('id', id)
+                    .neq('status', newStatus)
+                    .select('id');
+                if (claimError) throw claimError;
+                if (!claimed || claimed.length === 0) {
+                    showToast('Công nợ này vừa được người khác duyệt xong, không ghi trùng!', 'error');
+                    fetchData();
+                    return;
+                }
+                try {
+                    const transData = buildDebtSettlementTransaction(debtObj, correspondingAccount);
+                    const { error: transError } = await supabase.from('transactions').insert([transData]);
+                    if (transError) throw transError;
+                } catch (transErr) {
+                    // Ghi giao dịch lỗi → trả công nợ về trạng thái cũ để có thể duyệt lại
+                    await supabase.from('partner_debts').update({ status: debtObj.status }).eq('id', id);
+                    throw transErr;
+                }
+            } else {
+                const { error } = await supabase.from('partner_debts').update({ status: newStatus }).eq('id', id);
+                if (error) throw error;
             }
-
-            const { error } = await supabase.from('partner_debts').update({ status: newStatus }).eq('id', id);
-            if (error) throw error;
             logActivity('Cập nhật', 'Công nợ', `Đổi trạng thái công nợ (ID: ${id}) thành: ${newStatus}`);
 
             showToast(`Đã cập nhật trạng thái thành ${newStatus}!`);
@@ -3330,6 +3384,21 @@ export default function Home() {
     }, [transactions, assignedProjectNames]);
     const expectedCosts = useMemo(() => transactions.filter(t => assignedProjectNames.includes(t.project_name) && t.code === 'EXPECTED_COST'), [transactions, assignedProjectNames]);
     const allowedIncomes = useMemo(() => incomes.filter(i => assignedProjectNames.includes(i.project_name)), [incomes, assignedProjectNames]);
+    // Tính lại "Đã tạm ứng" mỗi khi dữ liệu thu hoặc danh sách công trình thay đổi
+    useEffect(() => {
+        setProjectDetails(prev => {
+            let changed = false;
+            const next = {};
+            Object.keys(prev).forEach(name => {
+                const d = prev[name];
+                const actual = calcAdvanceTotal(incomes.filter(i => i.project_name === name));
+                const adv = actual > 0 ? actual : (d.baseAdvance || 0);
+                if (adv !== d.advanceValue) changed = true;
+                next[name] = adv !== d.advanceValue ? { ...d, advanceValue: adv } : d;
+            });
+            return changed ? next : prev;
+        });
+    }, [incomes, projectDetails]);
     // Dữ liệu thu theo tháng cho Báo cáo lợi nhuận:
     // - invoiced: giá trị xuất hóa đơn trước thuế (Sản lượng đã lên), tháng theo Ngày HĐ
     // - received: tiền thực nhận (gồm cấn trừ), tháng theo Ngày TT
