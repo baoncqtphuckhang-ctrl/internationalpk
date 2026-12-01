@@ -414,6 +414,7 @@ export default function Home() {
     const [isSystemConfigModalOpen, setIsSystemConfigModalOpen] = useState(false);
 
     const fetchUsers = async () => {
+        let result = null;
         try {
             const { data, error } = await supabase.from('users').select('*').order('created_at', { ascending: true });
             if (error) throw error;
@@ -430,6 +431,7 @@ export default function Home() {
                     canViewFinance: u.can_view_finance
                 }));
                 setUsersList(mappedUsers);
+                result = mappedUsers;
             }
         } catch (err) {
             console.error('Error fetching users from Supabase, falling back to localStorage:', err);
@@ -440,6 +442,7 @@ export default function Home() {
         } finally {
             setIsUsersLoaded(true);
         }
+        return result;
     };
 
     useEffect(() => {
@@ -3709,7 +3712,7 @@ export default function Home() {
         );
     }
 
-    if (!currentUser) return <LoginForm onLogin={handleLogin} usersList={usersList} systemConfig={systemConfig} />;
+    if (!currentUser) return <LoginForm onLogin={handleLogin} usersList={usersList} systemConfig={systemConfig} isUsersLoaded={isUsersLoaded} refetchUsers={fetchUsers} />;
 
     return (
         <div className="mobile-scale-shell min-h-screen md:h-screen w-full overflow-y-auto md:overflow-y-hidden md:overflow-x-auto bg-slate-100 flex flex-col md:flex-row font-sans text-slate-800 relative print:block print:h-auto print:overflow-visible">

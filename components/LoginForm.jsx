@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { Building2, ShieldCheck, Lock, Star, User, ArrowRight, Eye, EyeOff, Sun, Shield } from 'lucide-react';
 
-export default function LoginForm({ onLogin, usersList, systemConfig }) {
+export default function LoginForm({ onLogin, usersList, systemConfig, isUsersLoaded = true, refetchUsers }) {
     const [form, setForm] = useState({ username: '', password: '' });
     const [error, setError] = useState('');
     const [showPassword, setShowPassword] = useState(false);
@@ -19,7 +19,20 @@ export default function LoginForm({ onLogin, usersList, systemConfig }) {
         setError('');
         setIsLoading(true);
 
-        const user = usersList.find(u => u.username === form.username && u.password === form.password);
+        const username = form.username.trim();
+        const findUser = (list) => list.find(u => u.username === username && u.password === form.password);
+
+        // Danh sách user tải bất đồng bộ: nếu chưa tải xong hoặc không khớp thì tải lại bản mới nhất rồi thử lại
+        let user = isUsersLoaded ? findUser(usersList) : null;
+        if (!user && refetchUsers) {
+            try {
+                const fresh = await refetchUsers();
+                if (fresh) user = findUser(fresh);
+            } catch (err) {
+                console.warn('Không thể tải lại danh sách người dùng:', err);
+            }
+            if (!user) user = findUser(usersList);
+        }
         if (user) {
             if (user.isLocked) {
                 setError('Tài khoản đã bị khóa.');
