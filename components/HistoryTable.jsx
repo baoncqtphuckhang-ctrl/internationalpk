@@ -2,11 +2,11 @@
 /* eslint-disable react-hooks/exhaustive-deps, react-hooks/set-state-in-effect */
 
 import React, { useState, useEffect } from 'react';
-import { Search, Upload, Copy, Download, Edit, Trash2, Filter, Printer, Send } from 'lucide-react';
+import { Search, Upload, Copy, Download, Edit, Trash2, Filter, Printer, Send, FileText } from 'lucide-react';
 import { formatCurrency, formatDateVN } from '@/lib/utils';
 import ConfirmModal from '@/components/ConfirmModal';
 
-function TableFilter({ title, options = [], selectedValues, onToggle, onSelectAll, onClear, onSort }) {
+function TableFilter({ title, options = [], selectedValues, onToggle, onSelectAll, onClear, onSort, onOnly }) {
     const [isOpen, setIsOpen] = useState(false);
     const [search, setSearch] = useState('');
 
@@ -68,7 +68,7 @@ function TableFilter({ title, options = [], selectedValues, onToggle, onSelectAl
                                 <input 
                                     type="checkbox" 
                                     checked={isAllSelected}
-                                    onChange={onSelectAll}
+                                    onChange={() => (isAllSelected ? onClear() : onSelectAll())}
                                     className="w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500"
                                 />
                                 <span className="text-xs font-bold text-slate-800">(Chọn tất cả)</span>
@@ -83,7 +83,7 @@ function TableFilter({ title, options = [], selectedValues, onToggle, onSelectAl
                                     />
                                     <span className="text-xs text-slate-600 flex-1 break-words whitespace-normal leading-tight">{opt || '(Trống)'}</span>
                                     <button 
-                                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); onClear(); onToggle(opt); }}
+                                        onClick={(e) => { e.preventDefault(); e.stopPropagation(); onOnly(opt); }}
                                         className="text-[10px] text-blue-500 opacity-0 group-hover:opacity-100 hover:underline"
                                     >
                                         Chỉ mục này
@@ -97,6 +97,9 @@ function TableFilter({ title, options = [], selectedValues, onToggle, onSelectAl
         </div>
     );
 }
+
+// Giao dịch hạch toán từ phiếu DNTT trên web có ghi mã phiếu: "[ID:<mã>] ..."
+const getDnttIdFromNote = (note = '') => String(note || '').match(/\[ID:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]/i)?.[1] || null;
 
 const getAccountCodeOnly = (value = '') => String(value || '').split('-')[0].trim();
 
@@ -120,7 +123,8 @@ export default function HistoryTable({
     onRequestDelete,
     deleteRequests = [],
     dnttList = [],
-    isReadOnly = false
+    isReadOnly = false,
+    onOpenDntt
 }) {
     const [confirmState, setConfirmState] = useState({
         isOpen: false,
@@ -355,8 +359,30 @@ export default function HistoryTable({
     };
 
     const handleClear = (key) => {
-        setFilterState({ ...filterState, [key]: [] });
+        setFilterState(prev => ({ ...prev, [key]: [] }));
     };
+
+    // "Chỉ mục này": chỉ giữ đúng 1 giá trị
+    const handleOnly = (key, val) => {
+        setFilterState(prev => ({ ...prev, [key]: [val] }));
+    };
+
+    // Đổi sang công trình khác thì bỏ hết bộ lọc
+    const prevProjectRef = React.useRef(selectedProject);
+    useEffect(() => {
+        if (prevProjectRef.current === selectedProject) return;
+        prevProjectRef.current = selectedProject;
+        setFilterState({
+            accountingDate: getUnique('accounting_date'),
+            invoiceDate: getUnique('invoice_date'),
+            code: getUnique('code'),
+            correspondingAccount: getUnique('corresponding_account'),
+            recipient: getUnique('recipient'),
+            createdBy: getUnique('created_by'),
+            projectName: getUnique('project_name')
+        });
+        setTextFilters(prev => ({ ...prev, invoiceNo: '' }));
+    }, [selectedProject]);
 
     const filteredTransactions = transactions.filter(t => {
         if (selectedProject && t.project_name !== selectedProject) return false;
@@ -553,15 +579,15 @@ export default function HistoryTable({
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 text-center w-12 align-middle">STT</th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 whitespace-nowrap align-middle">
                                     Công trình
-                                    <TableFilter title="Công trình" options={getAvailableOptions('projectName', 'project_name')} selectedValues={filterState.projectName} onToggle={(v) => handleToggle('projectName', v)} onSelectAll={() => handleSelectAll('projectName')} onClear={() => handleClear('projectName')} onSort={(dir) => handleSort('project_name', dir)} />
+                                    <TableFilter title="Công trình" options={getAvailableOptions('projectName', 'project_name')} selectedValues={filterState.projectName} onToggle={(v) => handleToggle('projectName', v)} onSelectAll={() => handleSelectAll('projectName')} onClear={() => handleClear('projectName')} onOnly={(v) => handleOnly('projectName', v)} onSort={(dir) => handleSort('project_name', dir)} />
                                 </th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 whitespace-nowrap align-middle">
                                     Ngày hạch toán
-                                    <TableFilter title="Ngày hạch toán" options={getAvailableOptions('accountingDate', 'accounting_date')} selectedValues={filterState.accountingDate} onToggle={(v) => handleToggle('accountingDate', v)} onSelectAll={() => handleSelectAll('accountingDate')} onClear={() => handleClear('accountingDate')} onSort={(dir) => handleSort('accounting_date', dir)} />
+                                    <TableFilter title="Ngày hạch toán" options={getAvailableOptions('accountingDate', 'accounting_date')} selectedValues={filterState.accountingDate} onToggle={(v) => handleToggle('accountingDate', v)} onSelectAll={() => handleSelectAll('accountingDate')} onClear={() => handleClear('accountingDate')} onOnly={(v) => handleOnly('accountingDate', v)} onSort={(dir) => handleSort('accounting_date', dir)} />
                                 </th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 whitespace-nowrap align-middle">
                                     Ngày hóa đơn
-                                    <TableFilter title="Ngày hóa đơn" options={getAvailableOptions('invoiceDate', 'invoice_date')} selectedValues={filterState.invoiceDate} onToggle={(v) => handleToggle('invoiceDate', v)} onSelectAll={() => handleSelectAll('invoiceDate')} onClear={() => handleClear('invoiceDate')} onSort={(dir) => handleSort('invoice_date', dir)} />
+                                    <TableFilter title="Ngày hóa đơn" options={getAvailableOptions('invoiceDate', 'invoice_date')} selectedValues={filterState.invoiceDate} onToggle={(v) => handleToggle('invoiceDate', v)} onSelectAll={() => handleSelectAll('invoiceDate')} onClear={() => handleClear('invoiceDate')} onOnly={(v) => handleOnly('invoiceDate', v)} onSort={(dir) => handleSort('invoice_date', dir)} />
                                 </th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 whitespace-nowrap align-middle">
                                     Số hóa đơn
@@ -573,23 +599,24 @@ export default function HistoryTable({
                                 </th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 align-middle">
                                     Tài khoản
-                                    <TableFilter title="Tài khoản" options={getAvailableOptions('code', 'code')} selectedValues={filterState.code} onToggle={(v) => handleToggle('code', v)} onSelectAll={() => handleSelectAll('code')} onClear={() => handleClear('code')} onSort={(dir) => handleSort('code', dir)} />
+                                    <TableFilter title="Tài khoản" options={getAvailableOptions('code', 'code')} selectedValues={filterState.code} onToggle={(v) => handleToggle('code', v)} onSelectAll={() => handleSelectAll('code')} onClear={() => handleClear('code')} onOnly={(v) => handleOnly('code', v)} onSort={(dir) => handleSort('code', dir)} />
                                 </th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 align-middle">
                                     TK đối ứng
-                                    <TableFilter title="TK đối ứng" options={getAvailableOptions('correspondingAccount', 'corresponding_account')} selectedValues={filterState.correspondingAccount} onToggle={(v) => handleToggle('correspondingAccount', v)} onSelectAll={() => handleSelectAll('correspondingAccount')} onClear={() => handleClear('correspondingAccount')} onSort={(dir) => handleSort('corresponding_account', dir)} />
+                                    <TableFilter title="TK đối ứng" options={getAvailableOptions('correspondingAccount', 'corresponding_account')} selectedValues={filterState.correspondingAccount} onToggle={(v) => handleToggle('correspondingAccount', v)} onSelectAll={() => handleSelectAll('correspondingAccount')} onClear={() => handleClear('correspondingAccount')} onOnly={(v) => handleOnly('correspondingAccount', v)} onSort={(dir) => handleSort('corresponding_account', dir)} />
                                 </th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 text-right align-middle">Phát sinh Nợ</th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 text-right align-middle">Phát sinh Có</th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 text-right align-middle">Số tiền</th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 align-middle">
                                     Tên đối tượng
-                                    <TableFilter title="Tên đối tượng" options={getAvailableOptions('recipient', 'recipient')} selectedValues={filterState.recipient} onToggle={(v) => handleToggle('recipient', v)} onSelectAll={() => handleSelectAll('recipient')} onClear={() => handleClear('recipient')} onSort={(dir) => handleSort('recipient', dir)} />
+                                    <TableFilter title="Tên đối tượng" options={getAvailableOptions('recipient', 'recipient')} selectedValues={filterState.recipient} onToggle={(v) => handleToggle('recipient', v)} onSelectAll={() => handleSelectAll('recipient')} onClear={() => handleClear('recipient')} onOnly={(v) => handleOnly('recipient', v)} onSort={(dir) => handleSort('recipient', dir)} />
                                 </th>
                                 <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 align-middle">
                                     Người nhập
-                                    <TableFilter title="Người nhập" options={getAvailableOptions('createdBy', 'created_by')} selectedValues={filterState.createdBy} onToggle={(v) => handleToggle('createdBy', v)} onSelectAll={() => handleSelectAll('createdBy')} onClear={() => handleClear('createdBy')} onSort={(dir) => handleSort('created_by', dir)} />
+                                    <TableFilter title="Người nhập" options={getAvailableOptions('createdBy', 'created_by')} selectedValues={filterState.createdBy} onToggle={(v) => handleToggle('createdBy', v)} onSelectAll={() => handleSelectAll('createdBy')} onClear={() => handleClear('createdBy')} onOnly={(v) => handleOnly('createdBy', v)} onSort={(dir) => handleSort('created_by', dir)} />
                                 </th>
+                                {onOpenDntt && <th className="p-3 border-b border-r border-slate-200 font-bold text-slate-700 text-center align-middle">PDF</th>}
                                 <th className="p-3 border-b border-slate-200 font-bold text-slate-700 text-center align-middle">Thao tác</th>
                             </tr>
                         </thead>
@@ -620,6 +647,21 @@ export default function HistoryTable({
                                             </div>
                                         )}
                                     </td>
+                                    {onOpenDntt && <td className="p-3 border-r border-slate-100 text-center align-middle">
+                                        {(() => {
+                                            const dnttId = getDnttIdFromNote(t.note);
+                                            if (!dnttId) return <span className="text-slate-300">-</span>;
+                                            return (
+                                                <button
+                                                    onClick={() => onOpenDntt(dnttId)}
+                                                    title="Xem phiếu DNTT đã tạo"
+                                                    className="p-1.5 rounded-lg transition text-indigo-600 bg-indigo-50 border border-indigo-100 hover:bg-indigo-600 hover:text-white"
+                                                >
+                                                    <FileText size={14} />
+                                                </button>
+                                            );
+                                        })()}
+                                    </td>}
                                     <td className="p-3 text-center align-middle">
                                         <div className="flex justify-center gap-2">
                                             {(() => {
@@ -702,12 +744,12 @@ export default function HistoryTable({
                                     <td className={`p-3 border-r border-slate-300 text-right ${totalAmount >= 0 ? 'text-green-800' : 'text-red-800'}`}>
                                         {formatCurrency(totalAmount)}
                                     </td>
-                                    <td colSpan="3" className="p-3"></td>
+                                    <td colSpan={onOpenDntt ? 4 : 3} className="p-3"></td>
                                 </tr>
                             )}
                             {filteredTransactions.length === 0 && (
                                 <tr>
-                                    <td colSpan="14" className="p-8 text-center text-slate-400 italic">Không có dữ liệu phù hợp.</td>
+                                    <td colSpan={onOpenDntt ? 15 : 14} className="p-8 text-center text-slate-400 italic">Không có dữ liệu phù hợp.</td>
                                 </tr>
                             )}
                         </tbody>

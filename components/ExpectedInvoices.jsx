@@ -185,6 +185,164 @@ const syncLocalTeamAccountInfoToSupabase = async (dbRows = [], localRows = []) =
     return synced;
 };
 
+const ALL_ACCUMULATED_TEAMS = '__all_accumulated__';
+
+const normalizeTeamText = (value) => String(value || '').normalize('NFC').trim().replace(/\s+/g, ' ').toUpperCase();
+
+// Cùng một tổ đội nhưng gõ khác tên. "DK VÕ NGỌC LÂM" và "VÕ NGỌC LÂM" là hai đội khác nhau.
+const TEAM_NAME_ALIASES = { 'DK PHẠM VĂN SỐ': 'DK PHẠM VĂN SỐ G9' };
+const canonicalTeamName = (value) => {
+    const name = normalizeTeamText(value)
+        .replace(/NGYỄN/g, 'NGUYỄN')
+        .replace(/THUÝ/g, 'THÚY');
+    return TEAM_NAME_ALIASES[name] || name;
+};
+const normalizedTeamKey = (project, team) => `${normalizeTeamText(project)}__${canonicalTeamName(team)}`;
+
+const getTeamProjectKey = (inv = {}) => normalizedTeamKey(inv.projectName, inv.teamName);
+
+// "Lũy kế đến nay" = lũy kế kỳ trước + lũy kế kỳ này
+const getAccumulatedToDate = (inv = {}) => (parseFloat(inv.accumulatedAdvance) || 0) + (parseFloat(inv.preTaxValue) || 0);
+
+// Mỗi tổ đội (theo công trình) lấy dòng mới nhất có lũy kế, không tính kỳ đang tạo.
+const getLatestAccumulatedByTeam = (rows = [], excludePeriod = '') => {
+    const latest = new Map();
+    rows.forEach(row => {
+        if (!normalizeKeyPart(row.teamName)) return;
+        if (excludePeriod && row.payment_period === excludePeriod) return;
+        if (getAccumulatedToDate(row) <= 0) return;
+        const key = getTeamProjectKey(row);
+        const current = latest.get(key);
+        if (!current || new Date(row.created_at || 0).getTime() >= new Date(current.created_at || 0).getTime()) {
+            latest.set(key, row);
+        }
+    });
+    return latest;
+};
+
+const getPeriodOrder = (row = {}) => {
+    const match = String(row.payment_period || '').match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (match) return Number(match[3]) * 10000 + Number(match[2]) * 100 + Number(match[1]);
+    return Number(String(row.created_at || '').slice(0, 10).replace(/-/g, '')) || 0;
+};
+
+// Dòng chưa nhập "Lũy kế kỳ trước" thì lấy "Lũy kế đến nay" của kỳ gần nhất trước đó.
+// Chỉ nối khi hiển thị; database chỉ đổi khi người dùng bấm lưu dòng đó.
+const linkAccumulatedFromHistory = (rows = []) => {
+    const byTeam = new Map();
+    rows.forEach(row => {
+        if (!normalizeKeyPart(row.teamName) || !row.payment_period) return;
+        const key = getTeamProjectKey(row);
+        if (!byTeam.has(key)) byTeam.set(key, []);
+        byTeam.get(key).push(row);
+    });
+
+    const linked = new Map();
+    byTeam.forEach(teamRows => {
+        const sorted = [...teamRows].sort((a, b) =>
+            getPeriodOrder(a) - getPeriodOrder(b) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
+        let carried = 0;      // lũy kế của các kỳ trước
+        let latest = 0;       // lũy kế tính đến kỳ đang duyệt
+        let currentOrder = null;
+        sorted.forEach(row => {
+            const order = getPeriodOrder(row);
+            if (order !== currentOrder) {
+                carried = latest;
+                currentOrder = order;
+            }
+            let next = row;
+            if (!(parseFloat(row.accumulatedAdvance) || 0) && carried > 0) {
+                next = { ...row, accumulatedAdvance: carried };
+                linked.set(row, next);
+            }
+            if (getAccumulatedToDate(next) > 0) latest = getAccumulatedToDate(next);
+        });
+    });
+
+    return rows.map(row => linked.get(row) || row);
+};
+
+const isDkTeam = (name) => /^DK[ .\-_]/.test(normalizeTeamText(name));
+
+// Các đội DK còn thiếu ở kỳ đang mở mới nhất, chỉ xét công trình đã có trong kỳ đó.
+// Đội từng có trong bảng: lấy lũy kế kỳ gần nhất. Đội chưa từng có: cộng phí mã 622.
+// Dòng trả về chỉ để hiển thị, chưa có trong database (is_derived).
+// Kỳ hiện hành = kỳ chưa được Kế toán duyệt có ngày mới nhất.
+const getCurrentOpenPeriod = (rows = []) => {
+    const openRows = rows.filter(row => normalizeKeyPart(row.teamName) && row.payment_period && !row.accountant_approved && !row.is_completed);
+    if (openRows.length === 0) return '';
+    return openRows.reduce((best, row) => getPeriodOrder(row) > getPeriodOrder(best) ? row : best).payment_period;
+};
+
+// Đợt của kỳ mới nhất trong công trình (bỏ qua dòng chưa ghi đợt).
+const getLatestTeamPhase = (rows = [], projectName = '') => {
+    const project = normalizeTeamText(projectName);
+    if (!project) return '';
+    const withPhase = rows.filter(row => normalizeTeamText(row.projectName) === project && normalizeKeyPart(row.teamName) && String(row.phase || '').trim());
+    if (withPhase.length === 0) return '';
+    return withPhase.reduce((best, row) => {
+        const diff = getPeriodOrder(row) - getPeriodOrder(best);
+        if (diff !== 0) return diff > 0 ? row : best;
+        return String(row.created_at || '') >= String(best.created_at || '') ? row : best;
+    }).phase;
+};
+
+const buildMissingDkRows = (rows = [], transactions = []) => {
+    const teamRows = rows.filter(row => normalizeKeyPart(row.teamName) && row.payment_period);
+    const openRows = teamRows.filter(row => !row.accountant_approved && !row.is_completed);
+    if (openRows.length === 0) return [];
+
+    const latestOpen = openRows.reduce((best, row) => getPeriodOrder(row) > getPeriodOrder(best) ? row : best);
+    const period = latestOpen.payment_period;
+    const order = getPeriodOrder(latestOpen);
+    const periodRows = openRows.filter(row => row.payment_period === period);
+    const projectNames = new Map(periodRows.map(row => [normalizeTeamText(row.projectName), row.projectName]));
+    const existing = new Set(teamRows.filter(row => row.payment_period === period).map(row => normalizedTeamKey(row.projectName, row.teamName)));
+    const missing = new Map();
+
+    const makeRow = (projectName, teamName, accumulatedAdvance, source = {}) => ({
+        id: `auto_dk_${normalizedTeamKey(projectName, teamName)}`,
+        projectName,
+        teamName,
+        payment_period: period,
+        phase: '',
+        note: '',
+        preTaxValue: 0,
+        vatAmount: 0,
+        periodAdvance: 0,
+        teamValue: 0,
+        deductionAmount: 0,
+        accumulatedAdvance,
+        account_name: source.account_name || '',
+        account_number: source.account_number || '',
+        bank_name: source.bank_name || '',
+        qs_approved: periodRows[0].qs_approved,
+        is_derived: true
+    });
+
+    const history = [...teamRows].filter(row => getPeriodOrder(row) < order)
+        .sort((a, b) => getPeriodOrder(a) - getPeriodOrder(b));
+    history.forEach(row => {
+        const key = normalizedTeamKey(row.projectName, row.teamName);
+        const projectName = projectNames.get(normalizeTeamText(row.projectName));
+        if (!projectName || existing.has(key) || !isDkTeam(row.teamName)) return;
+        const total = getAccumulatedToDate(row) || missing.get(key)?.accumulatedAdvance || 0;
+        missing.set(key, makeRow(projectName, row.teamName, total, row));
+    });
+
+    const fromHistory = new Set(missing.keys());
+    transactions.forEach(t => {
+        if (String(t.code || '').trim() !== '622' || !isDkTeam(t.recipient)) return;
+        const key = normalizedTeamKey(t.project_name, t.recipient);
+        const projectName = projectNames.get(normalizeTeamText(t.project_name));
+        if (!projectName || existing.has(key) || fromHistory.has(key)) return;
+        if (!missing.has(key)) missing.set(key, makeRow(projectName, canonicalTeamName(t.recipient), 0));
+        missing.get(key).accumulatedAdvance += (Number(t.debit) || 0) - (Number(t.credit) || 0);
+    });
+
+    return Array.from(missing.values());
+};
+
 const getExpectedInvoiceStats = (rows = []) => {
     const safeRows = Array.isArray(rows) ? rows : [];
     return safeRows.reduce((stats, row) => {
@@ -535,7 +693,7 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
     const [renameError, setRenameError] = useState('');
 
     const [isClonePeriodModalOpen, setIsClonePeriodModalOpen] = useState(false);
-    const [cloneSourcePeriod, setCloneSourcePeriod] = useState('');
+    const [cloneSourcePeriod, setCloneSourcePeriod] = useState(ALL_ACCUMULATED_TEAMS);
     const [cloneTargetPeriod, setCloneTargetPeriod] = useState('');
 
     const [isAdvanceModalOpen, setIsAdvanceModalOpen] = useState(false);
@@ -957,6 +1115,9 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
         }
     };
 
+    const linkedInvoices = useMemo(() => linkAccumulatedFromHistory(invoices), [invoices]);
+    const missingDkRows = useMemo(() => buildMissingDkRows(linkedInvoices, transactions), [linkedInvoices, transactions]);
+
     const availableTeamNames = useMemo(() => {
         if (!formData.projectName) return [];
         const recipients = new Set();
@@ -1146,6 +1307,12 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
             }));
             return;
         }
+        if (activeSubTab === 'team' && name === 'projectName') {
+            // Đợt mặc định = đợt của kỳ mới nhất trong công trình
+            const latestPhase = getLatestTeamPhase(invoices, value);
+            setFormData(prev => ({ ...prev, projectName: value, phase: latestPhase || prev.phase }));
+            return;
+        }
         setFormData(prev => ({ ...prev, [name]: value }));
     };
 
@@ -1289,7 +1456,7 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
             accumulatedAdvance: inv.accumulatedAdvance ? inv.accumulatedAdvance.toLocaleString('en-US') : '',
             periodAdvance: inv.periodAdvance ? inv.periodAdvance.toLocaleString('en-US') : '',
             teamName: inv.teamName || '',
-            phase: inv.phase || '',
+            phase: inv.phase || (inv.is_derived ? getLatestTeamPhase(invoices, inv.projectName) : ''),
             note: inv.note || '',
             payment_period: inv.payment_period || '',
             account_name: inv.account_name || '',
@@ -1301,12 +1468,13 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
             invoice_date: inv.invoice_date || '',
             display_invoice_date: formatInvoiceDateForInput(inv.invoice_date)
         });
-        setEditingId(inv.id);
+        setEditingId(inv.is_derived ? null : inv.id); // dòng tự truy xuất: lưu = tạo mới
         setIsFormOpen(true);
     };
 
     const executePeriodToggle = async (actionData) => {
-        const { period, periodInvoices, type } = actionData;
+        const { type } = actionData;
+        const periodInvoices = actionData.periodInvoices.filter(inv => !inv.is_derived);
         try {
             let updatePayload = {};
             if (type === 'APPROVE_QS') updatePayload = { qs_approved: true };
@@ -1366,7 +1534,8 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
         }
     };
 
-    const handleRenamePeriod = async (oldPeriod, periodInvoices) => {
+    const handleRenamePeriod = async (oldPeriod, allPeriodInvoices) => {
+        const periodInvoices = allPeriodInvoices.filter(inv => !inv.is_derived);
         if (!newPeriodName.trim() || newPeriodName === oldPeriod) {
             setEditingPeriodName(null);
             return;
@@ -1400,29 +1569,52 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
 
     const handleClonePeriod = async (sourcePeriod, targetPeriod) => {
         if (!sourcePeriod || !targetPeriod || targetPeriod.trim() === '') return;
-        if (allExistingPeriods.includes(targetPeriod.trim())) {
-            if (showToast) showToast('Tên kỳ thanh toán này đã tồn tại!', 'error');
-            else alert('Tên kỳ thanh toán này đã tồn tại!');
+        const target = targetPeriod.trim();
+        const isAllAccumulated = sourcePeriod === ALL_ACCUMULATED_TEAMS;
+        const targetRows = invoices.filter(inv => inv.payment_period === target);
+        const notify = (message) => {
+            if (showToast) showToast(message, 'error');
+            else alert(message);
+        };
+
+        // Lấy theo lũy kế thì được bổ sung vào kỳ đang làm; chép một kỳ cũ thì tên kỳ phải mới.
+        if (!isAllAccumulated && targetRows.length > 0) {
+            notify('Tên kỳ thanh toán này đã tồn tại!');
+            return;
+        }
+        if (targetRows.some(inv => inv.accountant_approved || inv.is_completed)) {
+            notify('Kỳ này đã được Kế toán duyệt, không thể bổ sung thêm tổ đội!');
             return;
         }
 
         try {
-            const periodInvoices = invoices.filter(inv => inv.payment_period === sourcePeriod);
-            const newInvoices = periodInvoices.map(inv => {
+            const accumulatedByTeam = getLatestAccumulatedByTeam(linkedInvoices, target);
+            const existingTeams = new Set(targetRows.map(getTeamProjectKey));
+            const sourceRows = isAllAccumulated
+                ? Array.from(accumulatedByTeam.values()).filter(inv => !existingTeams.has(getTeamProjectKey(inv)))
+                : invoices.filter(inv => inv.payment_period === sourcePeriod);
+
+            if (sourceRows.length === 0) {
+                notify(isAllAccumulated ? 'Không còn tổ đội nào có lũy kế cần bổ sung vào kỳ này!' : 'Kỳ cũ không có dữ liệu để chép!');
+                return;
+            }
+
+            const newInvoices = sourceRows.map(inv => {
+                const previous = accumulatedByTeam.get(getTeamProjectKey(inv));
                 return {
                     projectName: inv.projectName,
                     phase: inv.phase,
                     teamName: inv.teamName,
                     preTaxValue: 0,
                     deductionAmount: 0,
-                    accumulatedAdvance: 0,
+                    accumulatedAdvance: previous ? getAccumulatedToDate(previous) : 0,
                     teamValue: 0,
                     vatAmount: 0,
                     account_name: inv.account_name,
                     account_number: inv.account_number,
                     bank_name: inv.bank_name,
                     note: inv.note,
-                    payment_period: targetPeriod.trim(),
+                    payment_period: target,
                     qs_approved: false,
                     accountant_approved: false,
                     is_completed: false
@@ -1462,10 +1654,11 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                     is_completed: d.is_completed
                 }));
                 setInvoices(prev => [...prev, ...formattedNew]);
-                if (showToast) showToast('Nhân bản kỳ thanh toán thành công!', 'success');
-                else alert('Nhân bản kỳ thanh toán thành công!');
+                const successMessage = `Đã thêm ${formattedNew.length} tổ đội vào kỳ ${target}!`;
+                if (showToast) showToast(successMessage, 'success');
+                else alert(successMessage);
                 setIsClonePeriodModalOpen(false);
-                setCloneSourcePeriod('');
+                setCloneSourcePeriod(ALL_ACCUMULATED_TEAMS);
                 setCloneTargetPeriod('');
             }
         } catch (error) {
@@ -1473,7 +1666,8 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
         }
     };
 
-    const handleDeletePeriod = (periodName, periodInvoices) => {
+    const handleDeletePeriod = (periodName, allPeriodInvoices) => {
+        const periodInvoices = allPeriodInvoices.filter(inv => !inv.is_derived);
         setDeletePeriodState({ isOpen: true, periodName, periodInvoices, password: '', error: '' });
     };
 
@@ -1943,7 +2137,8 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
     };
 
     const effectiveInvoices = useMemo(() => {
-        if (activeSubTab !== 'invoice') return invoices;
+        if (activeSubTab === 'team') return [...linkedInvoices, ...missingDkRows];
+        if (activeSubTab !== 'invoice') return linkedInvoices;
 
         const combined = [...invoices];
         const existingKeys = new Set(invoices.map(inv => `${(inv.projectName || '').trim().toLowerCase()}__${(inv.phase || '').trim().toLowerCase()}`));
@@ -1980,9 +2175,9 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
         });
 
         return combined;
-    }, [activeSubTab, invoices, incomes, projects]);
+    }, [activeSubTab, invoices, linkedInvoices, missingDkRows, incomes, projects]);
 
-    const deleteAllTargetInvoices = effectiveInvoices.filter(invoiceMatchesCurrentScope);
+    const deleteAllTargetInvoices = effectiveInvoices.filter(inv => !inv.is_derived && invoiceMatchesCurrentScope(inv));
 
     let filteredInvoices = effectiveInvoices.filter(inv => {
         if (!invoiceMatchesCurrentScope(inv)) return false;
@@ -2561,7 +2756,15 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                     )}
                     {activeSubTab !== 'customer_debt' && activeSubTab !== 'team_info' && (
                         <button 
-                            onClick={() => { resetForm(); setIsFormOpen(true); }}
+                            onClick={() => {
+                                resetForm();
+                                if (activeSubTab === 'team') {
+                                    // Kỳ thanh toán mặc định = kỳ hiện hành
+                                    const currentPeriod = getCurrentOpenPeriod(invoices);
+                                    if (currentPeriod) setFormData(prev => ({ ...prev, payment_period: currentPeriod }));
+                                }
+                                setIsFormOpen(true);
+                            }}
                             className="bg-emerald-600 hover:bg-emerald-700 text-white px-6 py-2.5 rounded-xl font-bold transition flex items-center gap-2 shadow-lg shadow-emerald-600/20"
                         >
                             <Plus size={20} />
@@ -3698,7 +3901,7 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                                                 return (
                                                 <React.Fragment key={projName}>
                                                     <tr 
-                                                        className={`expected-project-summary-row group/project ${color.bg} border-y ${color.border} cursor-pointer hover:opacity-90 select-none ${!hasPrintableGroupRows ? 'print:hidden' : ''} ${printableGroupInvoices.reduce((sum, inv) => sum + (parseFloat(inv.teamValue) || 0), 0) === 0 ? 'opacity-40' : ''}`}
+                                                        className={`expected-project-summary-row group/project ${color.bg} border-y ${color.border} cursor-pointer hover:opacity-90 select-none ${!hasPrintableGroupRows ? 'print:hidden' : ''} ${groupInvoices.every(inv => !(parseFloat(inv.preTaxValue) || 0)) ? 'grayscale opacity-60' : ''}`}
                                                         onClick={() => setCollapsedProjects(prev => ({ ...prev, [`${period}_${projName}`]: !prev[`${period}_${projName}`] }))}
                                                     >
                                                         <td className="text-center p-3">
@@ -3728,9 +3931,9 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                                                         <td className="p-3 text-sm text-center tabular-nums font-black text-emerald-600">{formatCurrency(printableGroupInvoices.reduce((sum, inv) => sum + (parseFloat(inv.teamValue) || 0), 0))}</td>
                                                         <td className="p-3 text-sm text-center tabular-nums font-black text-purple-600">{formatCurrency(printableGroupInvoices.reduce((sum, inv) => sum + (parseFloat(inv.periodAdvance) || 0), 0))}</td>
                                                         <td className="p-3 text-sm text-center tabular-nums font-black text-red-600">{formatCurrency(printableGroupInvoices.reduce((sum, inv) => sum + (parseFloat(inv.deductionAmount) || 0), 0))}</td>
-                                                        <td className="p-3 text-sm text-center tabular-nums font-black text-blue-600">{formatCurrency(printableGroupInvoices.reduce((sum, inv) => sum + (parseFloat(inv.accumulatedAdvance) || 0), 0))}</td>
+                                                        <td className="p-3 text-sm text-center tabular-nums font-black text-blue-600">{formatCurrency(groupInvoices.reduce((sum, inv) => sum + (parseFloat(inv.accumulatedAdvance) || 0), 0))}</td>
                                                         <td className="p-3 text-sm text-center tabular-nums font-black text-amber-600">{formatCurrency(printableGroupInvoices.reduce((sum, inv) => sum + (parseFloat(inv.preTaxValue) || 0), 0))}</td>
-                                                        <td className="p-3 text-sm text-center tabular-nums font-black text-indigo-600">{formatCurrency(printableGroupInvoices.reduce((sum, inv) => sum + ((parseFloat(inv.accumulatedAdvance) || 0) + (parseFloat(inv.preTaxValue) || 0)), 0))}</td>
+                                                        <td className="p-3 text-sm text-center tabular-nums font-black text-indigo-600">{formatCurrency(groupInvoices.reduce((sum, inv) => sum + getAccumulatedToDate(inv), 0))}</td>
                                                         <td colSpan={7}></td>
                                                     </tr>
                                                     {!collapsedProjects[`${period}_${projName}`] && sortedGroupInvoices.map((inv, idx) => {
@@ -3742,21 +3945,22 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                                                          const canConfirmTransfer = isCashier || isAcctUser || role === 'ADMIN';
                                                          const canPostTransaction = isAcctUser || role === 'ADMIN';
                                                         const isZero = !parseFloat(inv.teamValue);
+                                                        const isEmpty = !(parseFloat(inv.preTaxValue) || 0); // không có lũy kế kỳ này thì làm xám
                                                         const hideZeroInPrint = hideZeroRowsOnPrint && isZero;
                                                         const teamPdfUrl = inv.team_pdf_url || inv.pdf_url;
 
                                                         if (hideZeroVolumeTeamsView && isZero) return null;
 
                                                         return (
-                                                        <tr id={"row-" + inv.id} key={inv.id} className={`hover:bg-slate-50 transition group border-l-4 ${hideZeroInPrint ? 'print:hidden' : ''} ${isZero ? 'border-l-slate-200 bg-slate-50/50 opacity-40' : `${color.rowBorder} bg-white`}`}>
-                                                            <td className={`p-4 text-sm text-center font-medium ${isZero ? 'text-slate-400' : 'text-slate-500'}`}>{idx + 1}</td>
-                                                            <td className={`p-4 text-sm font-bold whitespace-nowrap overflow-hidden text-ellipsis ${isZero ? 'text-slate-400' : 'text-slate-800'}`}>{inv.teamName || '-'}</td>
-                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isZero ? 'text-slate-400' : 'text-emerald-600'}`}>{formatCurrency(parseFloat(inv.teamValue) || 0)}</td>
-                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isZero ? 'text-slate-400' : 'text-purple-600'}`}>{formatCurrency(parseFloat(inv.periodAdvance) || 0)}</td>
-                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isZero ? 'text-slate-400' : 'text-red-600'}`}>{formatCurrency(parseFloat(inv.deductionAmount) || 0)}</td>
-                                                            <td className={`p-4 text-sm text-center tabular-nums font-medium ${isZero ? 'text-slate-400' : 'text-blue-600'}`}>{formatCurrency(parseFloat(inv.accumulatedAdvance) || 0)}</td>
-                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isZero ? 'text-slate-400' : 'text-amber-600'}`}>{formatCurrency(parseFloat(inv.preTaxValue) || 0)}</td>
-                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isZero ? 'text-slate-400' : 'text-indigo-600'}`}>{formatCurrency((parseFloat(inv.accumulatedAdvance) || 0) + (parseFloat(inv.preTaxValue) || 0))}</td>
+                                                        <tr id={"row-" + inv.id} key={inv.id} className={`hover:bg-slate-50 transition group border-l-4 ${hideZeroInPrint ? 'print:hidden' : ''} ${isEmpty ? 'border-l-slate-300 bg-slate-100' : `${color.rowBorder} bg-white`}`}>
+                                                            <td className={`p-4 text-sm text-center font-medium ${isEmpty ? 'text-slate-400' : 'text-slate-500'}`}>{idx + 1}</td>
+                                                            <td className={`p-4 text-sm font-bold whitespace-nowrap overflow-hidden text-ellipsis ${isEmpty ? 'text-slate-400' : 'text-slate-800'}`}>{inv.teamName || '-'}</td>
+                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isEmpty ? 'text-slate-400' : 'text-emerald-600'}`}>{formatCurrency(parseFloat(inv.teamValue) || 0)}</td>
+                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isEmpty ? 'text-slate-400' : 'text-purple-600'}`}>{formatCurrency(parseFloat(inv.periodAdvance) || 0)}</td>
+                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isEmpty ? 'text-slate-400' : 'text-red-600'}`}>{formatCurrency(parseFloat(inv.deductionAmount) || 0)}</td>
+                                                            <td className={`p-4 text-sm text-center tabular-nums font-medium ${isEmpty ? 'text-slate-400' : 'text-blue-600'}`}>{formatCurrency(parseFloat(inv.accumulatedAdvance) || 0)}</td>
+                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isEmpty ? 'text-slate-400' : 'text-amber-600'}`}>{formatCurrency(parseFloat(inv.preTaxValue) || 0)}</td>
+                                                            <td className={`p-4 text-sm text-center tabular-nums font-bold ${isEmpty ? 'text-slate-400' : 'text-indigo-600'}`}>{formatCurrency((parseFloat(inv.accumulatedAdvance) || 0) + (parseFloat(inv.preTaxValue) || 0))}</td>
                                                             {(() => {
                                                                 const teamAccount = teamInfoList.find(t => t.team_name && inv.teamName && t.team_name.toLowerCase() === inv.teamName.toLowerCase());
                                                                 const displayAccountName = inv.account_name || teamAccount?.account_name || '-';
@@ -3764,17 +3968,17 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                                                                 const displayBankName = inv.bank_name || teamAccount?.bank_name || '-';
                                                                 return (
                                                                     <>
-                                                                        <td className={`p-4 text-sm text-center font-medium whitespace-nowrap overflow-hidden text-ellipsis ${isZero ? 'text-slate-400' : 'text-slate-600'}`}>{displayAccountName}</td>
-                                                                        <td className={`p-4 text-sm text-center font-medium whitespace-nowrap ${isZero ? 'text-slate-400' : 'text-slate-600'}`}>{displayAccountNumber}</td>
-                                                                        <td className={`p-4 text-sm text-center font-medium uppercase whitespace-nowrap overflow-hidden text-ellipsis ${isZero ? 'text-slate-400' : 'text-slate-600'}`}>{displayBankName}</td>
+                                                                        <td className={`p-4 text-sm text-center font-medium whitespace-nowrap overflow-hidden text-ellipsis ${isEmpty ? 'text-slate-400' : 'text-slate-600'}`}>{displayAccountName}</td>
+                                                                        <td className={`p-4 text-sm text-center font-medium whitespace-nowrap ${isEmpty ? 'text-slate-400' : 'text-slate-600'}`}>{displayAccountNumber}</td>
+                                                                        <td className={`p-4 text-sm text-center font-medium uppercase whitespace-nowrap overflow-hidden text-ellipsis ${isEmpty ? 'text-slate-400' : 'text-slate-600'}`}>{displayBankName}</td>
                                                                     </>
                                                                 );
                                                             })()}
-                                                            <td className={`p-4 text-sm text-center break-words ${isZero ? 'text-slate-400' : 'text-slate-500'}`} title={inv.note}>{inv.note || '-'}</td>
-                                                            <td className={`p-4 text-sm text-center font-medium whitespace-nowrap print:hidden ${isZero ? 'text-slate-400' : 'text-slate-700'}`}>{inv.phase || '-'}</td>
+                                                            <td className={`p-4 text-sm text-center break-words ${isEmpty ? 'text-slate-400' : 'text-slate-500'}`} title={inv.note}>{inv.note || '-'}</td>
+                                                            <td className={`p-4 text-sm text-center font-medium whitespace-nowrap print:hidden ${isEmpty ? 'text-slate-400' : 'text-slate-700'}`}>{inv.phase || '-'}</td>
                                                             
                                                             <td className="p-4 text-center print:hidden">
-                                                                {teamPdfUrl ? (
+                                                                {inv.is_derived ? '-' : teamPdfUrl ? (
                                                                     <div className="flex items-center justify-center gap-1.5">
                                                                         <a href={normalizePdfUrl(teamPdfUrl)} target="_blank" rel="noopener noreferrer" className="p-1.5 bg-indigo-50 text-indigo-600 hover:bg-indigo-600 hover:text-white rounded-lg transition border border-indigo-100" title="Xem PDF">
                                                                             <Eye size={16} />
@@ -3820,7 +4024,7 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                                                                                 >
                                                                                     <Edit2 size={16} />
                                                                                 </button>
-                                                                                {canDeleteTeamRow && (
+                                                                                {canDeleteTeamRow && !inv.is_derived && (
                                                                                     <button 
                                                                                         onClick={() => handleDeleteClick(inv)} 
                                                                                         className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition border border-red-200 bg-red-50" 
@@ -3904,9 +4108,9 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                                                     <td className="p-4 text-base text-center tabular-nums font-black text-emerald-700">{formatCurrency(printablePeriodInvoices.reduce((sum, inv) => sum + (parseFloat(inv.teamValue) || 0), 0))}</td>
                                                     <td className="p-4 text-base text-center tabular-nums font-black text-purple-700">{formatCurrency(printablePeriodInvoices.reduce((sum, inv) => sum + (parseFloat(inv.periodAdvance) || 0), 0))}</td>
                                                     <td className="p-4 text-base text-center tabular-nums font-black text-red-600">{formatCurrency(printablePeriodInvoices.reduce((sum, inv) => sum + (parseFloat(inv.deductionAmount) || 0), 0))}</td>
-                                                    <td className="p-4 text-base text-center tabular-nums font-black text-blue-700">{formatCurrency(printablePeriodInvoices.reduce((sum, inv) => sum + (parseFloat(inv.accumulatedAdvance) || 0), 0))}</td>
+                                                    <td className="p-4 text-base text-center tabular-nums font-black text-blue-700">{formatCurrency(periodInvoices.reduce((sum, inv) => sum + (parseFloat(inv.accumulatedAdvance) || 0), 0))}</td>
                                                     <td className="p-4 text-base text-center tabular-nums font-black text-amber-600">{formatCurrency(printablePeriodInvoices.reduce((sum, inv) => sum + (parseFloat(inv.preTaxValue) || 0), 0))}</td>
-                                                    <td className="p-4 text-base text-center tabular-nums font-black text-indigo-700">{formatCurrency(printablePeriodInvoices.reduce((sum, inv) => sum + ((parseFloat(inv.accumulatedAdvance) || 0) + (parseFloat(inv.preTaxValue) || 0)), 0))}</td>
+                                                    <td className="p-4 text-base text-center tabular-nums font-black text-indigo-700">{formatCurrency(periodInvoices.reduce((sum, inv) => sum + getAccumulatedToDate(inv), 0))}</td>
                                                     <td></td>
                                                     <td></td>
                                                     <td></td>
@@ -4210,30 +4414,31 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                 <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
                     <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden animate-in zoom-in-95 duration-200">
                         <div className="bg-slate-900 px-6 py-4 flex justify-between items-center">
-                            <h3 className="text-white font-bold text-lg flex items-center gap-2"><Copy size={20} /> Thêm kỳ thanh toán mới (Nhân bản)</h3>
-                            <button onClick={() => { setIsClonePeriodModalOpen(false); setCloneSourcePeriod(''); setCloneTargetPeriod(''); }} className="text-slate-400 hover:text-white transition"><X /></button>
+                            <h3 className="text-white font-bold text-lg flex items-center gap-2"><Copy size={20} /> Thêm kỳ thanh toán mới</h3>
+                            <button onClick={() => { setIsClonePeriodModalOpen(false); setCloneSourcePeriod(ALL_ACCUMULATED_TEAMS); setCloneTargetPeriod(''); }} className="text-slate-400 hover:text-white transition"><X /></button>
                         </div>
                         <div className="p-6 space-y-4">
                             <div className="bg-blue-50 border border-blue-200 p-4 rounded-xl text-sm text-blue-800 mb-2">
-                                <p className="font-bold mb-1">Quy tắc nhân bản:</p>
+                                <p className="font-bold mb-1">Quy tắc:</p>
                                 <ul className="list-disc pl-5 space-y-1">
-                                    <li>Sao chép toàn bộ danh sách tổ đội từ kỳ cũ sang kỳ mới.</li>
-                                    <li>Số liệu (Lũy kế kỳ trước, Giá trị KL, Thu lại đội) = 0 để nhập tay lại.</li>
+                                    <li>Lũy kế kỳ trước = Lũy kế đến nay gần nhất của từng tổ đội.</li>
+                                    <li>Lũy kế kỳ này, Thu lại đội, Tạm ứng = 0 để nhập tay.</li>
+                                    <li>Nhập tên kỳ đang làm để bổ sung các đội còn thiếu (không tạo trùng).</li>
                                 </ul>
                             </div>
                             <div>
-                                <label className="block text-sm font-black text-slate-900 mb-2">Chọn kỳ thanh toán cũ muốn copy *</label>
+                                <label className="block text-sm font-black text-slate-900 mb-2">Lấy danh sách tổ đội từ *</label>
                                 <select 
                                     value={cloneSourcePeriod}
                                     onChange={(e) => setCloneSourcePeriod(e.target.value)}
                                     className="w-full bg-slate-50 border-2 border-slate-200 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none focus:border-indigo-500 transition"
                                 >
-                                    <option value="">-- Chọn kỳ cũ --</option>
-                                    {allExistingPeriods.map(p => <option key={p} value={p}>{p}</option>)}
+                                    <option value={ALL_ACCUMULATED_TEAMS}>Tất cả đội đã có lũy kế ({getLatestAccumulatedByTeam(linkedInvoices, cloneTargetPeriod.trim()).size} đội)</option>
+                                    {allExistingPeriods.map(p => <option key={p} value={p}>Chỉ các đội trong kỳ {p}</option>)}
                                 </select>
                             </div>
                             <div>
-                                <label className="block text-sm font-black text-slate-900 mb-2">Nhập tên/ngày cho kỳ thanh toán mới *</label>
+                                <label className="block text-sm font-black text-slate-900 mb-2">Nhập tên/ngày cho kỳ thanh toán *</label>
                                 <input 
                                     type="text" 
                                     value={cloneTargetPeriod}
@@ -4244,7 +4449,7 @@ export default function ExpectedInvoices({ projects, projectDetails, currentUser
                             </div>
                             <div className="flex justify-end gap-3 pt-4 mt-2 border-t border-slate-100">
                                 <button 
-                                    onClick={() => { setIsClonePeriodModalOpen(false); setCloneSourcePeriod(''); setCloneTargetPeriod(''); }} 
+                                    onClick={() => { setIsClonePeriodModalOpen(false); setCloneSourcePeriod(ALL_ACCUMULATED_TEAMS); setCloneTargetPeriod(''); }} 
                                     className="px-6 py-2.5 rounded-xl font-bold text-slate-500 hover:bg-slate-100 transition"
                                 >
                                     Hủy

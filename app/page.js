@@ -559,6 +559,12 @@ export default function Home() {
     const [incomes, setIncomes] = useState([]);
     const [dnttList, setDnttList] = useState([]);
     const [highlightedReqId, setHighlightedReqId] = useState(null);
+    const [dnttPrintId, setDnttPrintId] = useState(null);
+
+    // Cột PDF ở Lịch sử chi tiền: mở phiếu DNTT ngay tại trang đang xem, không chuyển trang
+    const handleOpenDnttFromHistory = (dnttId) => {
+        if (dnttId) setDnttPrintId(dnttId);
+    };
 
     const handleNavigateToHistoryWithId = (reqId, projectName, originalTable) => {
         setHighlightedReqId(reqId);
@@ -3785,7 +3791,7 @@ export default function Home() {
                 {activeTab === 'revenue-cost' && <RevenueCostReport projects={allowedProjects} transactions={transactions} incomeMonthEntries={incomeMonthEntries} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} onProjectDoubleClick={handleProjectDoubleClick} />}
                 {activeTab === 'expense-summary' && <ExpenseSummary projects={allowedProjects} projectDetails={projectDetails} transactions={transactions} dashboardData={dashboardData} incomeMonthEntries={incomeMonthEntries} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} onProjectDoubleClick={handleProjectDoubleClick} handleSaveTransactionValue={handleSaveTransactionValue} />}
                 
-                {activeTab === 'history' && <HistoryTable transactions={transactions} selectedProject={''} projects={allowedProjects} handleEdit={handleEditTransaction} handleDelete={handleDeleteTransaction} handleDeleteAll={handleDeleteAllTransactions} canDelete={canManageSystem} isAdmin={role === 'ADMIN'} setIsPasting={setIsPasting} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} systemConfig={systemConfig} initialSearchNote={historySearchTerm} highlightedReqId={highlightedReqId} setHighlightedReqId={setHighlightedReqId} deleteRequests={deleteRequests} isReadOnly={isKeToanThue} />}
+                {activeTab === 'history' && <HistoryTable transactions={transactions} selectedProject={''} projects={allowedProjects} handleEdit={handleEditTransaction} handleDelete={handleDeleteTransaction} handleDeleteAll={handleDeleteAllTransactions} canDelete={canManageSystem} isAdmin={role === 'ADMIN'} setIsPasting={setIsPasting} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} systemConfig={systemConfig} initialSearchNote={historySearchTerm} highlightedReqId={highlightedReqId} setHighlightedReqId={setHighlightedReqId} deleteRequests={deleteRequests} isReadOnly={isKeToanThue} onOpenDntt={role === 'ADMIN' ? handleOpenDnttFromHistory : undefined} />}
                 
                 {activeTab === 'input' && <InputForm transactions={transactions} projects={allowedProjects} onSubmit={handleAddData} onAddDebt={handleAddDebt} isLoading={isLoading} editData={editTransaction} incomes={incomes} onCancel={() => { setActiveTab(previousTab || 'history'); setEditTransaction(null); }} systemConfig={systemConfig} currentUser={currentUser} onEditIncome={handleEditTransaction} onDeleteIncome={handleDeleteIncome} deleteRequests={deleteRequests} />}
                 
@@ -3821,6 +3827,27 @@ export default function Home() {
                             setActiveTab('project-detail');
                         }}
                         onNavigateToHistoryWithId={handleNavigateToHistoryWithId}
+                        deleteRequests={deleteRequests}
+                    />
+                )}
+
+                {dnttPrintId && (
+                    <ApprovalWorkflow
+                        printOnly
+                        openPrintId={dnttPrintId}
+                        onPrintClosed={() => setDnttPrintId(null)}
+                        activeTab="approvals"
+                        currentUser={currentUser}
+                        usersList={usersList}
+                        projects={allowedProjects}
+                        dnttList={allowedDnttList}
+                        transactions={transactions}
+                        onUpdateLocalDNTT={(id, updates) => setDnttList(prev => prev.map(item => item.id === id ? { ...item, ...updates } : item))}
+                        onUpdateStatus={handleUpdateApprovalStatus}
+                        isLoading={isLoading}
+                        STATUSES={STATUSES}
+                        ROLES={ROLES}
+                        systemConfig={systemConfig}
                         deleteRequests={deleteRequests}
                     />
                 )}
@@ -4548,7 +4575,7 @@ Các PLHĐ khác: ${formatCurrency(projectDetails[selectedProject]?.extraPlhdTot
                                 <div className="mb-4">
                                     <h3 className="text-xl font-bold text-slate-800 px-2 border-l-4 border-slate-800">Chi tiết Chi</h3>
                                 </div>
-                                <HistoryTable transactions={transactions} selectedProject={selectedProject} projects={allowedProjects} handleEdit={handleEditTransaction} handleDelete={handleDeleteTransaction} handleDeleteAll={handleDeleteAllTransactions} canDelete={canManageSystem} isAdmin={role === 'ADMIN'} setIsPasting={setIsPasting} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} highlightedReqId={highlightedReqId} setHighlightedReqId={setHighlightedReqId} onRequestDelete={handleRequestDeleteTransaction} deleteRequests={deleteRequests} dnttList={dnttList} isReadOnly={isKeToanThue} />
+                                <HistoryTable transactions={transactions} selectedProject={selectedProject} projects={allowedProjects} handleEdit={handleEditTransaction} handleDelete={handleDeleteTransaction} handleDeleteAll={handleDeleteAllTransactions} canDelete={canManageSystem} isAdmin={role === 'ADMIN'} setIsPasting={setIsPasting} handleCopyTable={handleCopyTable} exportTableToExcel={exportTableToExcel} highlightedReqId={highlightedReqId} setHighlightedReqId={setHighlightedReqId} onRequestDelete={handleRequestDeleteTransaction} deleteRequests={deleteRequests} dnttList={dnttList} isReadOnly={isKeToanThue} onOpenDntt={role === 'ADMIN' ? handleOpenDnttFromHistory : undefined} />
                             </>
                         )}
                         {currentUser?.canViewFinance === false && (

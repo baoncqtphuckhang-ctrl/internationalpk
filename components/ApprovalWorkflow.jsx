@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { FileSignature, CheckCircle2, Clock, XCircle, DollarSign, Coins, User, FileText, Send, Check, X, Trash2, Tag, Archive, AlertCircle, Search, Printer, RotateCcw, Plus, Calendar, Paperclip, ExternalLink, Edit3 } from 'lucide-react';
 import { formatCurrency, docSoTiengViet, formatDateVN, formatDateTimeVN, EXPENSE_CATEGORIES, parseVietnameseNumber } from '@/lib/utils';
 import { supabase } from '@/lib/supabase';
@@ -186,7 +187,11 @@ export default function ApprovalWorkflow({
     onUpdateDNTT,
     onUpdateLocalDNTT,
     deleteRequests = [],
-    transactions = []
+    transactions = [],
+    openPrintId = null,
+    onPrintOpened,
+    printOnly = false,   // chỉ hiện cửa sổ xem phiếu (dùng ở trang khác, vd Chi tiết công trình)
+    onPrintClosed
 }) {
     const [view, setView] = useState('list'); // 'list' hoặc 'create'
     const [editingId, setEditingId] = useState(null);
@@ -631,6 +636,33 @@ export default function ApprovalWorkflow({
         setPrintItem({ ...item, reason: currentReason, parsed });
     };
 
+    // Mở phiếu được yêu cầu từ nơi khác (vd: cột PDF ở Lịch sử chi tiền)
+    useEffect(() => {
+        if (!openPrintId) return;
+        let cancelled = false;
+        (async () => {
+            let item = (dnttList || []).find(d => d.id === openPrintId);
+            if (!item) {
+                const { data } = await supabase.from('approval_requests').select('*').eq('id', openPrintId).maybeSingle();
+                item = data;
+            }
+            if (cancelled) return;
+            if (item) await openPrintPreview(item);
+            else alert('Không tìm thấy phiếu DNTT này (có thể đã bị xóa).');
+            onPrintOpened?.();
+        })();
+        return () => { cancelled = true; };
+    }, [openPrintId]);
+
+    const wasPrintOpenRef = useRef(false);
+    useEffect(() => {
+        if (printItem) { wasPrintOpenRef.current = true; return; }
+        if (printOnly && wasPrintOpenRef.current) {
+            wasPrintOpenRef.current = false;
+            onPrintClosed?.();
+        }
+    }, [printItem]);
+
     const openDistributeModal = async (item) => {
         let currentReason = item.reason;
         if (!currentReason && item.id) {
@@ -828,7 +860,7 @@ export default function ApprovalWorkflow({
     const formCreatorUsername = editingItemForm?.created_by || currentUser?.username;
     const formCreator = (currentUser?.username === formCreatorUsername ? currentUser : usersList?.find(u => u.username === formCreatorUsername)) || currentUser;
     const canAccount = canApproveKT;
-    const showApproveButtons = activeTab === 'approvals' || userRole === 'ADMIN' || canApproveKT;
+    const showApproveButtons = !printOnly && (activeTab === 'approvals' || userRole === 'ADMIN' || canApproveKT);
 
     const getDisplayTitle = (item) => {
         if (!item) return '';
@@ -890,6 +922,658 @@ export default function ApprovalWorkflow({
 
         return true;
     });
+
+    const printModal = printItem ? (
+                <div className="fixed inset-0 bg-slate-900/70 print:bg-transparent backdrop-blur-md z-[1000] flex items-start justify-center p-4 overflow-y-auto print:static print:block print:p-0 print:m-0">
+                    <div className={`bg-white rounded-3xl shadow-2xl w-full max-w-6xl overflow-hidden my-8 animate-in zoom-in-95 duration-300 print:shadow-none print:m-0 print:max-w-none print:w-full print:rounded-none`}>
+                        <ErrorBoundary onReset={() => setPrintItem(null)} resetText="Đóng phiếu">
+                            {/* Control Bar (No Print) */}
+                            <header className="bg-slate-900 text-white p-4 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 no-print print:hidden">
+                                <div className="flex items-center gap-3">
+                                    <Printer className="text-blue-500" />
+                                    <h3 className="text-lg sm:text-xl font-bold">Xem Trước & In Phiếu</h3>
+                                </div>
+                                <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
+
+                                    {showApproveButtons && printItem.status === STATUSES.WAITING_QS && canApproveQS && (
+                                        <>
+                                            <button onClick={() => handleApproveQS(printItem, true)} className="bg-blue-600 text-white px-4 py-2 sm:py-2.5 rounded-xl font-bold hover:bg-blue-700 transition flex items-center gap-2 text-sm shadow-lg"><Check size={16}/> Duyệt</button>
+                                            <button onClick={() => {
+                                                onUpdateStatus(printItem.id, STATUSES.REJECTED);
+                                                setPrintItem(null);
+                                            }} className="bg-red-50 text-red-600 px-4 py-2 sm:py-2.5 rounded-xl font-bold hover:bg-red-600 hover:text-white transition flex items-center gap-2 text-sm border border-red-100"><X size={16}/> Từ chối</button>
+                                        </>
+                                    )}
+                                    {showApproveButtons && printItem.status === STATUSES.WAITING_ACC && canApproveKT && (
+                                        <>
+                                            <button onClick={() => {
+                                                onUpdateStatus(printItem.id, STATUSES.WAITING_PRINT);
+                                                setPrintItem(null);
+                                            }} className="bg-blue-600 text-white px-4 py-2 sm:py-2.5 rounded-xl font-bold hover:bg-blue-700 transition flex items-center gap-2 text-sm shadow-lg"><Check size={16}/> Duyệt</button>
+                                            <button onClick={() => {
+                                                onUpdateStatus(printItem.id, STATUSES.REJECTED);
+                                                setPrintItem(null);
+                                            }} className="bg-red-50 text-red-600 px-4 py-2 sm:py-2.5 rounded-xl font-bold hover:bg-red-600 hover:text-white transition flex items-center gap-2 text-sm border border-red-100"><X size={16}/> Từ chối</button>
+                                        </>
+                                    )}
+                                    {showApproveButtons && printItem.status === STATUSES.APPROVED && canPay && (
+                                        <button 
+                                            onClick={() => { 
+                                                let c = '';
+                                                try {
+                                                    const p = typeof printItem.reason === 'string' ? JSON.parse(printItem.reason || '{}') : (printItem.reason || {});
+                                                    p.project = printItem.project_name || p.project;
+                                                    c = typeof getTransferContent === 'function' ? getTransferContent(p) : (printItem.project_name || '');
+                                                } catch(e) { c = printItem.project_name || ''; }
+                                                
+                                                const unaccented = String(c || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D");
+                                                setQrTransferContent(unaccented);
+                                                setPrintItem(null);
+                                                setTimeout(() => {
+                                                    setQrPaymentModal(printItem); 
+                                                    setActiveQrIndex(null); 
+                                                }, 100);
+                                            }} 
+                                            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold transition flex items-center gap-2 text-sm shadow-lg shadow-indigo-600/20"
+                                        >
+                                            <Coins size={16}/> Tiến hành thanh toán
+                                        </button>
+                                    )}
+                                    <button 
+                                        onClick={() => window.print()}
+                                        className="bg-blue-600 hover:bg-blue-700 text-white px-4 sm:px-6 py-2 sm:py-2.5 rounded-xl font-bold transition flex items-center gap-2 text-sm shadow-lg shadow-blue-600/25"
+                                        title="In toàn bộ phiếu và các trang giải trình đính kèm"
+                                    >
+                                        <Printer size={16} /> 
+                                        {Array.isArray(printItem.parsed?.explanationFiles) && printItem.parsed.explanationFiles.length > 0 
+                                            ? 'In Phiếu & Giải Trình (A4)' 
+                                            : 'In Phiếu (A4)'}
+                                    </button>
+                                    <button 
+                                        onClick={() => setPrintItem(null)} 
+                                        className="p-2 bg-slate-800 rounded-xl text-slate-400 hover:text-white transition"
+                                    >
+                                        <X size={18} />
+                                    </button>
+                                </div>
+                            </header>
+
+                            <div className="p-4 sm:p-8 bg-slate-100 max-h-[75vh] overflow-y-auto custom-scrollbar flex flex-col items-center gap-6 print:block print:p-0 print:bg-white print:max-h-none print:overflow-visible">
+                                <style>{`
+                                    /* Bỏ qua cache globals.css bằng bộ chọn có độ ưu tiên cao */
+                                    .print-area.document-view, .print-area.document-view * {
+                                        font-family: 'Times New Roman', Times, serif;
+                                    }
+                                    @media print { 
+                                        @page { size: ${printItem.parsed?.docType === 'TTL' || printItem.parsed?.docType === 'DNTUCH' ? 'landscape' : 'portrait'}; margin: 10mm; } 
+                                        .print-area div.signature-wrapper {
+                                            height: 96px !important;
+                                            min-height: 96px !important;
+                                            display: flex !important;
+                                        }
+                                        .print-area div.signature-text {
+                                            font-family: 'Allura', cursive !important;
+                                            color: #1d4ed8 !important;
+                                            -webkit-print-color-adjust: exact !important;
+                                            print-color-adjust: exact !important;
+                                        }
+                                        .print-page-break {
+                                            page-break-before: always !important;
+                                            break-before: page !important;
+                                            display: block !important;
+                                            width: 100% !important;
+                                            margin: 0 !important;
+                                            padding: 0 !important;
+                                        }
+                                        .print-page-break img {
+                                            max-width: 100% !important;
+                                            height: auto !important;
+                                        }
+                                    }
+                                `}</style>
+                                <div className={`print-area document-view bg-white p-4 sm:p-10 shadow-md border border-slate-200 w-full ${printItem.parsed?.docType === 'TTL' || printItem.parsed?.docType === 'DNTUCH' ? 'max-w-[1250px]' : 'max-w-[1100px]'} text-[18px] text-black mx-auto print:max-w-none print:w-full print:border-none print:shadow-none print:p-0 print:m-0`}>
+                                    {(() => {
+                                        const parsedData = (printItem.parsed && typeof printItem.parsed === 'object') ? printItem.parsed : {};
+                                        const isMaterialOrder = printItem.doc_type === 'Đơn Vật Tư' || parsedData.docType === 'Đơn Vật Tư';
+
+                                        if (isMaterialOrder) {
+                                            const parseItemDetails = (item) => {
+                                                if (!item || typeof item !== 'object') {
+                                                    return { name: String(item || ''), colorCode: '', unit: '', qty: 0, price: 0, total: 0, note: '' };
+                                                }
+                                                let name = typeof item.name === 'string' ? item.name : (typeof item.content === 'string' ? item.content : '');
+                                                let colorCode = item.colorCode || item.color_code || '';
+                                                let unit = item.unit || item.dvt || '';
+                                                let qty = item.quantity || item.qty || item.sl || 0;
+                                                let price = item.price || 0;
+                                                let total = item.total || item.amount || 0;
+                                                let note = typeof item.note === 'string' ? item.note : '';
+
+                                                if (typeof item.content === 'string') {
+                                                    const nameMatch = item.content.match(/- Tên vật tư:\s*([^\n]+)/);
+                                                    if (nameMatch) name = nameMatch[1].trim();
+
+                                                    const colorMatch = item.content.match(/- Mã màu:\s*([^\n]+)/);
+                                                    if (colorMatch) colorCode = colorMatch[1].trim();
+
+                                                    const unitMatch = item.content.match(/- Đơn vị:\s*([^\n]+)/);
+                                                    if (unitMatch) unit = unitMatch[1].trim();
+
+                                                    const slMatch = item.content.match(/- SL:\s*([^\n]+)/);
+                                                    if (slMatch) qty = slMatch[1].trim();
+
+                                                    const priceMatch = item.content.match(/- Đơn giá:\s*([^\n]+)/);
+                                                    if (priceMatch) price = priceMatch[1].trim();
+                                                }
+
+                                                const qtyNum = parseFloat(qty) || 0;
+                                                const priceNum = typeof price === 'number' ? price : (parseFloat(String(price).replace(/[^0-9.]/g, '')) || 0);
+                                                const totalNum = total ? (parseFloat(total) || 0) : (qtyNum * priceNum);
+
+                                                return { 
+                                                    name: String(name || ''), 
+                                                    colorCode: String(colorCode || ''), 
+                                                    unit: String(unit || ''), 
+                                                    qty: qtyNum, 
+                                                    price: priceNum, 
+                                                    total: totalNum, 
+                                                    note: String(note || '') 
+                                                };
+                                            };
+
+                                            const filterValidItems = (itemsList) => {
+                                                if (!Array.isArray(itemsList)) return [];
+                                                return itemsList.map(it => parseItemDetails(it)).filter(it => it.qty > 0 || it.total > 0 || it.name);
+                                            };
+
+                                            let categories = [];
+                                            let flatItems = [];
+
+                                            if (Array.isArray(parsedData.items) && parsedData.items.length > 0 && Array.isArray(parsedData.items[0]?.items)) {
+                                                categories = parsedData.items.map(cat => ({
+                                                    name: String(cat?.categoryName || cat?.name || 'HỆ VẬT TƯ'),
+                                                    items: filterValidItems(cat?.items)
+                                                })).filter(cat => cat.items.length > 0);
+                                            } else if (Array.isArray(parsedData.items)) {
+                                                flatItems = filterValidItems(parsedData.items);
+                                            }
+
+                                            let subtotal = 0;
+                                            if (categories.length > 0) {
+                                                subtotal = categories.reduce((sum, cat) => sum + cat.items.reduce((s, it) => s + it.total, 0), 0);
+                                            } else if (flatItems.length > 0) {
+                                                subtotal = flatItems.reduce((sum, it) => sum + it.total, 0);
+                                            }
+
+                                            const vat = Math.round(subtotal * 0.08);
+                                            const totalAfterTax = subtotal > 0 ? (subtotal + vat) : (parseFloat(printItem.total_amount || parsedData.totalAmount) || 0);
+                                            const reasonStr = typeof printItem.reason === 'string' ? printItem.reason : '';
+                                            const orderPhaseStr = String(parsedData.orderPhase || printItem.orderPhase || (reasonStr ? reasonStr.match(/(?:ĐỢT|Đợt)\s*\d+/i)?.[0] : '') || '');
+                                            const displayRecipient = typeof printItem.recipient === 'string' ? printItem.recipient : (parsedData.recipient || parsedData.supplier || '');
+
+                                            return (
+                                                <div className="font-serif text-black leading-relaxed">
+                                                    {/* Header Title */}
+                                                    <div className="text-center mb-6 border-b-2 border-black pb-4">
+                                                        <h2 className="text-2xl sm:text-3xl font-black uppercase tracking-wide">
+                                                            ĐƠN ĐẶT HÀNG VẬT TƯ SƠN NƯỚC {orderPhaseStr.toUpperCase()}
+                                                        </h2>
+                                                        <h3 className="text-lg font-bold uppercase mt-1">
+                                                            {displayRecipient}
+                                                        </h3>
+                                                    </div>
+
+                                                    {/* Metadata */}
+                                                    <div className="grid grid-cols-2 gap-x-8 gap-y-2 text-sm sm:text-base mb-6 border-b border-black pb-4">
+                                                        <p><strong>DỰ ÁN:</strong> <span className="font-bold uppercase">{String(printItem.project_name || parsedData.project || '-')}</span></p>
+                                                        <p><strong>NGÀY ĐẶT:</strong> {formatDateVN(parsedData.date || printItem.created_at)}</p>
+                                                        <p><strong>ĐỊA CHỈ:</strong> {String(parsedData.address || 'aaa')}</p>
+                                                        <p><strong>ĐỢT ĐẶT HÀNG:</strong> {orderPhaseStr || 'ĐỢT 1'}</p>
+                                                        <p><strong>HẠNG MỤC:</strong> <span className="font-bold">SƠN NƯỚC</span></p>
+                                                        <p><strong>NGƯỜI NHẬN HÀNG:</strong> {String(displayRecipient || 'aaa')}</p>
+                                                    </div>
+
+                                                    {/* Table */}
+                                                    <table className="w-full border-collapse border border-black text-xs sm:text-sm">
+                                                        <thead>
+                                                            <tr className="bg-slate-100 text-black border-b border-black font-bold uppercase">
+                                                                <th className="border border-black p-2 text-center w-10">STT</th>
+                                                                <th className="border border-black p-2 text-left">Chủng loại vật tư sơn nước</th>
+                                                                <th className="border border-black p-2 text-center w-28">Mã màu</th>
+                                                                <th className="border border-black p-2 text-center w-20">ĐVT</th>
+                                                                <th className="border border-black p-2 text-center w-20">Số lượng</th>
+                                                                {!hidePrices && <th className="border border-black p-2 text-right w-28">Đơn giá</th>}
+                                                                {!hidePrices && <th className="border border-black p-2 text-right w-32">Thành tiền</th>}
+                                                                <th className="border border-black p-2 text-left w-32">Ghi chú</th>
+                                                            </tr>
+                                                        </thead>
+                                                        <tbody>
+                                                            {categories.length > 0 ? (
+                                                                categories.map((cat, catIdx) => {
+                                                                    let runningStt = 1;
+                                                                    return (
+                                                                        <React.Fragment key={catIdx}>
+                                                                            <tr className="bg-slate-200/80 font-black border-y border-black">
+                                                                                <td colSpan={hidePrices ? 6 : 8} className="p-2 text-left uppercase font-bold">
+                                                                                    {cat.name}
+                                                                                </td>
+                                                                            </tr>
+                                                                            {cat.items.map((item, itemIdx) => (
+                                                                                <tr key={itemIdx} className="border-b border-black">
+                                                                                    <td className="border border-black p-2 text-center">{runningStt++}</td>
+                                                                                    <td className="border border-black p-2 font-bold">{item.name}</td>
+                                                                                    <td className="border border-black p-2 text-center">{item.colorCode || '-'}</td>
+                                                                                    <td className="border border-black p-2 text-center">{item.unit || '-'}</td>
+                                                                                    <td className="border border-black p-2 text-center font-bold">{item.qty ? formatCurrency(item.qty).replace(' ₫', '') : '-'}</td>
+                                                                                    {!hidePrices && <td className="border border-black p-2 text-right">{item.price ? formatCurrency(item.price) : '-'}</td>}
+                                                                                    {!hidePrices && <td className="border border-black p-2 text-right font-bold">{formatCurrency(item.total)}</td>}
+                                                                                    <td className="border border-black p-2 text-left text-xs">{item.note || '-'}</td>
+                                                                                </tr>
+                                                                            ))}
+                                                                        </React.Fragment>
+                                                                    );
+                                                                })
+                                                            ) : (
+                                                                flatItems.map((item, itemIdx) => (
+                                                                    <tr key={itemIdx} className="border-b border-black">
+                                                                        <td className="border border-black p-2 text-center">{itemIdx + 1}</td>
+                                                                        <td className="border border-black p-2 font-bold">{item.name}</td>
+                                                                        <td className="border border-black p-2 text-center">{item.colorCode || '-'}</td>
+                                                                        <td className="border border-black p-2 text-center">{item.unit || '-'}</td>
+                                                                        <td className="border border-black p-2 text-center font-bold">{item.qty ? formatCurrency(item.qty).replace(' ₫', '') : '-'}</td>
+                                                                        {!hidePrices && <td className="border border-black p-2 text-right">{item.price ? formatCurrency(item.price) : '-'}</td>}
+                                                                        {!hidePrices && <td className="border border-black p-2 text-right font-bold">{formatCurrency(item.total)}</td>}
+                                                                        <td className="border border-black p-2 text-left text-xs">{item.note || '-'}</td>
+                                                                    </tr>
+                                                                ))
+                                                            )}
+                                                        </tbody>
+                                                        {!hidePrices && (
+                                                            <tfoot className="border-t-2 border-black font-bold">
+                                                                <tr>
+                                                                    <td colSpan={5} className="border border-black p-2 text-right uppercase text-xs font-black">TỔNG TRƯỚC THUẾ:</td>
+                                                                    <td colSpan={2} className="border border-black p-2 text-right font-black">{formatCurrency(subtotal)}</td>
+                                                                    <td className="border border-black p-2"></td>
+                                                                </tr>
+                                                                <tr>
+                                                                    <td colSpan={5} className="border border-black p-2 text-right uppercase text-xs font-black">THUẾ VAT (8%):</td>
+                                                                    <td colSpan={2} className="border border-black p-2 text-right font-black">{formatCurrency(vat)}</td>
+                                                                    <td className="border border-black p-2"></td>
+                                                                </tr>
+                                                                <tr className="bg-slate-100 font-black text-base">
+                                                                    <td colSpan={5} className="border border-black p-2 text-right uppercase text-xs">TỔNG SAU THUẾ:</td>
+                                                                    <td colSpan={2} className="border border-black p-2 text-right font-black text-blue-900">{formatCurrency(totalAfterTax)}</td>
+                                                                    <td className="border border-black p-2"></td>
+                                                                </tr>
+                                                            </tfoot>
+                                                        )}
+                                                    </table>
+
+                                                    {/* Signatures */}
+                                                    <div className="mt-12 grid grid-cols-2 text-center text-sm font-bold print:mt-10">
+                                                        <div>
+                                                            <p className="uppercase font-bold">ĐẠI DIỆN KHÁCH HÀNG</p>
+                                                            <p className="font-normal italic text-xs text-slate-600 mt-1">(Ký và ghi rõ họ tên)</p>
+                                                        </div>
+                                                        <div>
+                                                            <p className="uppercase font-bold">NGƯỜI LẬP ĐƠN</p>
+                                                            <p className="font-normal italic text-xs text-slate-600 mt-1">(Ký và ghi rõ họ tên)</p>
+                                                            <p className="mt-16 font-bold">{printItem.created_by || currentUser?.full_name || 'Admin'}</p>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            );
+                                        }
+
+                                        const docType = parsedData.docType || printItem.doc_type || 'DNTT';
+                                        const isTTL = docType === 'TTL' || docType === 'DNTUCH';
+                                        const dateParts = getPrintDateComponents(parsedData.date || printItem.created_at);
+                                        const bankAccNum = String(parsedData.bankAccountNumber || '').trim().replace(/\s/g, '');
+                                        const bankName = String(parsedData.bankName || '');
+                                        const bankAccName = String(parsedData.bankAccountName || printItem.recipient || '');
+                                        const displayProject = typeof parsedData.project === 'string' ? parsedData.project : (parsedData.project?.name || printItem.project_name || '-');
+                                        const displayRecipient = typeof parsedData.recipient === 'string' ? parsedData.recipient : (parsedData.recipient?.name || printItem.recipient || '-');
+
+                                        return (
+                                            <div>
+                                                {/* Alert Hồ sơ giải trình đính kèm (ẩn khi in ra giấy) */}
+                                                {Array.isArray(parsedData.explanationFiles) && parsedData.explanationFiles.length > 0 && (
+                                                    <div className="mb-6 p-4 bg-blue-50/90 border-2 border-blue-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 font-sans print:hidden shadow-sm">
+                                                        <div className="flex items-center gap-3">
+                                                            <div className="p-2.5 bg-blue-600 text-white rounded-xl shrink-0 shadow-sm">
+                                                                <FileText size={20} />
+                                                            </div>
+                                                            <div>
+                                                                <p className="font-black text-blue-950 text-sm">Hồ Sơ / File PDF Giải Trình Đính Kèm ({parsedData.explanationFiles.length} file)</p>
+                                                                <p className="text-xs text-blue-800">Các trang giải trình đã được nạp sẵn ở bên dưới phiếu. Nhấn <strong>[In Phiếu & Giải Trình (A4)]</strong> để in toàn bộ một lần.</p>
+                                                            </div>
+                                                        </div>
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            {parsedData.explanationFiles.map((file, idx) => (
+                                                                <a
+                                                                    key={idx}
+                                                                    href={file.url}
+                                                                    target="_blank"
+                                                                    rel="noreferrer"
+                                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-blue-300 rounded-xl text-xs font-bold text-blue-900 hover:bg-blue-100 transition shadow-sm"
+                                                                    title={`Mở file gốc: ${file.name}`}
+                                                                >
+                                                                    <ExternalLink size={12} className="text-blue-500 shrink-0" />
+                                                                    <span className="max-w-[140px] truncate">{file.name}</span>
+                                                                </a>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                {/* Company Header */}
+                                                <div className="flex justify-between items-start mb-8 print:mb-2">
+                                                    <div className="text-center flex-1">
+                                                        <h1 className="font-bold text-[17px] uppercase tracking-wide">
+                                                            CÔNG TY TNHH TM XD TTNT QUỐC TẾ PHÚC KHANG
+                                                        </h1>
+                                                        <p className="text-[13px]">72/5 Trần Đình Xu, Phường Cô Giang, Q1, TP HCM</p>
+                                                    </div>
+                                                    {parsedData.paymentMethod === 'chuyen_khoan' && !isTTL && bankAccNum && bankName && (
+                                                        <div className="flex flex-col items-center p-2 border-2 border-dashed border-blue-200 rounded-xl bg-blue-50/50 print:border print:border-black print:bg-transparent print:p-1 w-28">
+                                                            <img 
+                                                                src={`https://img.vietqr.io/image/${getBankCodeForQR(bankName)}-${bankAccNum}-compact2.png?amount=${printItem.total_amount || 0}&accountName=${encodeURIComponent(bankAccName)}`} 
+                                                                alt="VietQR" 
+                                                                className="w-full h-auto object-contain rounded bg-white"
+                                                                onError={(e) => { e.target.onerror = null; e.target.style.display = 'none'; }}
+                                                            />
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                {/* Title & Date */}
+                                                {isTTL ? (
+                                                    <div className="text-center mb-6 print:mb-2 mt-4 print:mt-2">
+                                                        <h2 className="text-2xl font-bold mb-2 uppercase">
+                                                            {docType === 'TTL' ? 'THANH TOÁN LƯƠNG' : (docType === 'DNTUCH' ? 'ĐỀ NGHỊ TẠM ỨNG CƠ HỮU' : 'THANH TOÁN CƠ HỮU')}
+                                                        </h2>
+                                                        <div className="text-[14px]">
+                                                            {`Ngày ${dateParts.day} Tháng ${dateParts.month} Năm ${dateParts.year}`}
+                                                        </div>
+                                                    </div>
+                                                ) : (
+                                                    <div className="text-center mb-6 print:mb-2">
+                                                        <h2 className="text-2xl font-bold mb-2 uppercase">
+                                                            {docType === 'DNTU' ? 'ĐỀ NGHỊ TẠM ỨNG' : 'ĐỀ NGHỊ THANH TOÁN'}
+                                                        </h2>
+                                                        <div className="text-[14px]">
+                                                            {`Ngày ${dateParts.day} Tháng ${dateParts.month} Năm ${dateParts.year}`}
+                                                        </div>
+                                                    </div>
+                                                )}
+
+                                                {/* Metadata */}
+                                                <div className="space-y-2 mb-6 print:mb-2">
+                                                    {isTTL ? (
+                                                        <>
+                                                            <div className="flex border-b border-dotted border-gray-400 pb-1 w-full max-w-[400px]">
+                                                                <span className="min-w-[120px]">Công trình:</span>
+                                                                <span>{displayProject}</span>
+                                                            </div>
+                                                            <div className="flex border-b border-dotted border-gray-400 pb-1 w-full max-w-[400px]">
+                                                                <span className="min-w-[120px]">Đối tượng:</span>
+                                                                <span>{typeof parsedData.department === 'string' ? parsedData.department : displayRecipient}</span>
+                                                            </div>
+                                                            <div className="flex border-b border-dotted border-gray-400 pb-1 w-full max-w-[400px]">
+                                                                <span className="min-w-[120px]">Ngày:</span>
+                                                                <span>{`${dateParts.day}/${dateParts.month}/${dateParts.year}`}</span>
+                                                            </div>
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <div className="flex border-b border-dotted border-gray-400 pb-1">
+                                                                <span className="font-bold min-w-[120px]">Đối tượng:</span>
+                                                                <span>{displayRecipient}</span>
+                                                            </div>
+                                                            <div className="flex border-b border-dotted border-gray-400 pb-1">
+                                                                <span className="font-bold min-w-[120px]">Công trình:</span>
+                                                                <span className="font-bold">{displayProject}</span>
+                                                            </div>
+                                                        </>
+                                                    )}
+                                                </div>
+
+                                                {/* Content Table */}
+                                                {isTTL ? (
+                                                    <div className="overflow-x-auto print:overflow-visible">
+                                                        <table className="w-full border-collapse border border-black mb-4 min-w-[900px] print:min-w-0">
+                                                            <thead>
+                                                                <tr>
+                                                                    <th className="border border-black p-2 text-center w-12 font-bold">STT</th>
+                                                                    <th className="border border-black p-2 text-center font-bold">Họ và Tên</th>
+                                                                    <th className="border border-black p-2 text-center font-bold">Tên thụ hưởng</th>
+                                                                    <th className="border border-black p-2 text-center w-36 font-bold">Số tài khoản</th>
+                                                                    <th className="border border-black p-2 text-center w-32 font-bold">Ngân hàng</th>
+                                                                    <th className="border border-black p-2 text-center w-32 font-bold">Số tiền</th>
+                                                                    <th className="border border-black p-2 text-center w-32 font-bold">Ghi chú</th>
+                                                                </tr>
+                                                            </thead>
+                                                            <tbody>
+                                                                {Array.isArray(parsedData.items) && parsedData.items.map((item, index) => {
+                                                                    const itemContent = typeof item?.content === 'object' ? (item.content?.name || JSON.stringify(item.content)) : String(item?.content || item?.name || '');
+                                                                    const itemBankAccName = typeof item?.bankAccountName === 'object' ? (item.bankAccountName?.name || '') : String(item?.bankAccountName || '');
+                                                                    const itemBankAccNum = String(item?.bankAccountNumber || '');
+                                                                    const itemBankName = getDisplayBankName(item?.bankName);
+                                                                    const itemNote = typeof item?.note === 'object' ? '' : String(item?.note || '');
+                                                                    return (
+                                                                        <tr key={index}>
+                                                                            <td className="border border-black p-2 text-center">{index + 1}</td>
+                                                                            <td className="border border-black p-2 whitespace-pre-wrap">{itemContent}</td>
+                                                                            <td className="border border-black p-2 uppercase break-all">{itemBankAccName}</td>
+                                                                            <td className="border border-black p-2 font-bold">{itemBankAccNum}</td>
+                                                                            <td className="border border-black p-2">{itemBankName}</td>
+                                                                            <td className="border border-black p-2 text-right font-medium">
+                                                                                {item?.amount ? formatCurrency(item.amount) : '-'}
+                                                                            </td>
+                                                                            <td className="border border-black p-2">{itemNote}</td>
+                                                                        </tr>
+                                                                    );
+                                                                })}
+                                                                <tr>
+                                                                    <td colSpan={5} className="border border-black p-2 font-bold text-center uppercase">Tổng cộng</td>
+                                                                    <td className="border border-black p-2 font-bold text-right text-[16px]">
+                                                                        {formatCurrency(printItem.total_amount)}
+                                                                    </td>
+                                                                    <td className="border border-black p-2"></td>
+                                                                </tr>
+                                                            </tbody>
+                                                        </table>
+                                                    </div>
+                                                ) : (
+                                                    <>
+                                                        <div className="mb-2 print:mb-1 font-bold uppercase">
+                                                            A. NỘI DUNG {docType === 'DNTU' ? 'TẠM ỨNG' : 'THANH TOÁN'}
+                                                        </div>
+                                                        <div className="overflow-x-auto print:overflow-visible">
+                                                            <table className="w-full border-collapse border border-black mb-4 min-w-[650px] print:min-w-0">
+                                                                <thead>
+                                                                    <tr>
+                                                                        <th className="border border-black p-2 text-center w-12 font-bold">STT</th>
+                                                                        <th className="border border-black p-2 text-center font-bold">Nội dung</th>
+                                                                        <th className="border border-black p-2 text-center w-36 font-bold">Thành tiền</th>
+                                                                        <th className="border border-black p-2 text-center w-36 font-bold">Ghi chú</th>
+                                                                    </tr>
+                                                                </thead>
+                                                                <tbody>
+                                                                    {(!Array.isArray(parsedData.items) || parsedData.items.length === 0) ? (
+                                                                        <tr>
+                                                                            <td className="border border-black p-2 text-center">1</td>
+                                                                            <td className="border border-black p-2 whitespace-pre-wrap">
+                                                                                {String(printItem.title || printItem.notes || (printItem.recipient ? `Thanh toán cho ${printItem.recipient}` : 'Chi phí'))}
+                                                                            </td>
+                                                                            <td className="border border-black p-2 text-right font-medium">
+                                                                                {formatCurrency(printItem.total_amount)}
+                                                                            </td>
+                                                                            <td className="border border-black p-2"></td>
+                                                                        </tr>
+                                                                    ) : (
+                                                                        parsedData.items.map((item, index) => {
+                                                                            const itemContent = typeof item?.content === 'object' ? (item.content?.name || JSON.stringify(item.content)) : String(item?.content || item?.name || '');
+                                                                            const itemNote = typeof item?.note === 'object' ? '' : String(item?.note || '');
+                                                                            return (
+                                                                                <tr key={index}>
+                                                                                    <td className="border border-black p-2 text-center">{index + 1}</td>
+                                                                                    <td className="border border-black p-2 whitespace-pre-wrap">{itemContent}</td>
+                                                                                    <td className="border border-black p-2 text-right font-medium">
+                                                                                        {item?.amount ? formatCurrency(item.amount) : '-'}
+                                                                                    </td>
+                                                                                    <td className="border border-black p-2">{itemNote}</td>
+                                                                                </tr>
+                                                                            );
+                                                                        })
+                                                                    )}
+                                                                    <tr>
+                                                                        <td colSpan={2} className="border border-black p-2 font-bold text-center">Tổng cộng</td>
+                                                                        <td className="border border-black p-2 font-bold text-right text-[16px]">
+                                                                            {formatCurrency(printItem.total_amount)}
+                                                                        </td>
+                                                                        <td className="border border-black p-2"></td>
+                                                                    </tr>
+                                                                </tbody>
+                                                            </table>
+                                                        </div>
+                                                    </>
+                                                )}
+
+                                                {/* Written Amount & Payment Method - Hide for TTL/DNTUCH */}
+                                                {!isTTL && (
+                                                    <>
+                                                        <div className="mb-6 print:mb-2 mt-4 print:mt-1">
+                                                            <span className="font-bold italic">Bằng chữ: </span>
+                                                            <span className="italic font-medium">{docSoTiengViet(Number(printItem.total_amount) || 0)}</span>
+                                                        </div>
+
+                                                        <div className="mb-2 print:mb-1 font-bold">B. HÌNH THỨC NHẬN TIỀN</div>
+                                                        <div className="flex gap-8 mb-4 print:mb-2 ml-4">
+                                                            <div className="flex items-center gap-2">
+                                                                <div className="w-4 h-4 border border-black flex justify-center items-center">
+                                                                    {parsedData.paymentMethod === 'tien_mat' ? '✓' : ''}
+                                                                </div>
+                                                                <span>Tiền mặt</span>
+                                                            </div>
+                                                            <div className="flex items-center gap-2">
+                                                                <div className="w-4 h-4 border border-black flex justify-center items-center">
+                                                                    {parsedData.paymentMethod === 'chuyen_khoan' ? '✓' : ''}
+                                                                </div>
+                                                                <span>Chuyển khoản</span>
+                                                            </div>
+                                                        </div>
+
+                                                        {parsedData.paymentMethod === 'chuyen_khoan' && (
+                                                            <div className="overflow-x-auto print:overflow-visible">
+                                                                <table className="w-full border-collapse border border-black mb-4 print:mb-2 min-w-[650px] print:min-w-0">
+                                                                    <thead>
+                                                                        <tr className="font-bold text-center">
+                                                                            <th className="border border-black p-2 w-1/4">Tên chủ tài khoản</th>
+                                                                            <th className="border border-black p-2 w-1/4">Số tài khoản</th>
+                                                                            <th className="border border-black p-2 w-1/4">Ngân hàng</th>
+                                                                            <th className="border border-black p-2 w-1/4">Chi nhánh</th>
+                                                                        </tr>
+                                                                    </thead>
+                                                                    <tbody>
+                                                                        <tr className="text-center">
+                                                                            <td className="border border-black p-2 break-all uppercase">{bankAccName || '-'}</td>
+                                                                            <td className="border border-black p-2 font-bold">{bankAccNum || '-'}</td>
+                                                                            <td className="border border-black p-2">{getDisplayBankName(bankName)}</td>
+                                                                            <td className="border border-black p-2">{String(parsedData.bankBranch || '-')}</td>
+                                                                        </tr>
+                                                                    </tbody>
+                                                                </table>
+                                                            </div>
+                                                        )}
+                                                    </>
+                                                )}
+
+                                                {/* Signatures Block */}
+                                                <div>
+                                                    <div className="grid grid-cols-4 gap-2 text-center font-bold text-[14px] mt-8 print:mt-2">
+                                                        {(() => {
+                                                            const creatorUsername = printItem.created_by || currentUser?.username;
+                                                            const creator = (currentUser?.username === creatorUsername ? currentUser : usersList?.find(u => u.username === creatorUsername)) || null;
+                                                            const isAdmin = creator?.role?.toUpperCase() === 'ADMIN' || creatorUsername === 'admin' || creatorUsername?.toUpperCase() === 'ADMIN';
+                                                            const roleLabel = docType === 'TTL' ? 'CHT' : 'NGƯỜI ĐỀ NGHỊ';
+
+                                                            if (isAdmin && creatorUsername === 'admin') {
+                                                                return (
+                                                                    <div className="flex flex-col items-center">
+                                                                        <div>{roleLabel}</div>
+                                                                        <div className="h-24 signature-wrapper flex items-center justify-center"></div>
+                                                                    </div>
+                                                                );
+                                                            }
+
+                                                            const fullName = typeof creator?.name === 'string' ? creator.name : (typeof creator?.full_name === 'string' ? creator.full_name : '');
+                                                            const sigName = fullName ? fullName.trim().split(' ').pop() : '';
+
+                                                            return (
+                                                                <div className="flex flex-col items-center">
+                                                                    <div>{roleLabel}</div>
+                                                                    <div className="h-24 signature-wrapper flex items-center justify-center">
+                                                                        {creator?.signature_url ? (
+                                                                            <img src={creator.signature_url} className="h-20 object-contain mix-blend-multiply" style={{ filter: 'grayscale(100%) contrast(300%) brightness(130%)' }} alt="Chữ ký" />
+                                                                        ) : sigName ? (
+                                                                            <div className="signature-text font-['Allura',_cursive] text-4xl text-blue-700 italic opacity-80" style={{ transform: 'rotate(-5deg)' }}>
+                                                                                {sigName}
+                                                                            </div>
+                                                                        ) : null}
+                                                                    </div>
+                                                                    {fullName && <div className="font-medium">{fullName}</div>}
+                                                                </div>
+                                                            );
+                                                        })()}
+                                                        <div className="flex flex-col items-center">
+                                                            <div>QS</div>
+                                                            <div className="h-24 signature-wrapper flex items-center justify-center">
+                                                                {parsedData.qs_signature ? (
+                                                                    <img src={parsedData.qs_signature} className="h-20 object-contain mix-blend-multiply" style={{ filter: 'grayscale(100%) contrast(300%) brightness(130%)' }} alt="Chữ ký QS" />
+                                                                ) : parsedData.qs_name ? (
+                                                                    <div className="signature-text font-['Allura',_cursive] text-4xl text-blue-700 italic opacity-80" style={{ transform: 'rotate(-5deg)' }}>
+                                                                        {String(parsedData.qs_name).trim().split(' ').pop()}
+                                                                    </div>
+                                                                ) : null}
+                                                            </div>
+                                                            {parsedData.qs_name && <div className="font-medium">{String(parsedData.qs_name)}</div>}
+                                                        </div>
+                                                        <div className="flex flex-col items-center">
+                                                            <div>THỦ QUỸ</div>
+                                                            <div className="h-24"></div>
+                                                        </div>
+                                                        <div className="flex flex-col items-center">
+                                                            <div>GIÁM ĐỐC</div>
+                                                            <div className="h-24"></div>
+                                                        </div>
+                                                    </div>
+                                                    {!isTTL && <div className="h-24"></div>}
+                                                </div>
+                                            </div>
+                                        );
+                                    })()}
+                                </div>
+
+                                {/* Các trang tài liệu / file PDF giải trình đính kèm hiển thị ngay bên dưới và in kèm 1 lần */}
+                                <ExplanationDocViewer files={printItem.parsed?.explanationFiles || []} />
+                            </div>
+                        </ErrorBoundary>
+                    </div>
+                </div>
+    ) : null;
+
+    // Chế độ chỉ xem: đưa cửa sổ phiếu ra ngoài trang hiện tại, và khi in chỉ in phiếu
+    if (printOnly) {
+        if (!printModal || typeof document === 'undefined') return null;
+        return createPortal(
+            <div className="dntt-print-portal">
+                <style>{`@media print { body > *:not(.dntt-print-portal) { display: none !important; } }`}</style>
+                {printModal}
+            </div>,
+            document.body
+        );
+    }
 
     return (
         <div className="w-full animate-in fade-in duration-500">
@@ -1970,645 +2654,7 @@ export default function ApprovalWorkflow({
             )}
 
             {/* Modal In Phiếu (DNTT / DNTƯ) */}
-            {printItem && (
-                <div className="fixed inset-0 bg-slate-900/70 print:bg-transparent backdrop-blur-md z-[1000] flex items-start justify-center p-4 overflow-y-auto print:static print:block print:p-0 print:m-0">
-                    <div className={`bg-white rounded-3xl shadow-2xl w-full max-w-6xl overflow-hidden my-8 animate-in zoom-in-95 duration-300 print:shadow-none print:m-0 print:max-w-none print:w-full print:rounded-none`}>
-                        <ErrorBoundary onReset={() => setPrintItem(null)} resetText="Đóng phiếu">
-                            {/* Control Bar (No Print) */}
-                            <header className="bg-slate-900 text-white p-4 sm:p-6 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 no-print print:hidden">
-                                <div className="flex items-center gap-3">
-                                    <Printer className="text-blue-500" />
-                                    <h3 className="text-lg sm:text-xl font-bold">Xem Trước & In Phiếu</h3>
-                                </div>
-                                <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
-
-                                    {showApproveButtons && printItem.status === STATUSES.WAITING_QS && canApproveQS && (
-                                        <>
-                                            <button onClick={() => handleApproveQS(printItem, true)} className="bg-blue-600 text-white px-4 py-2 sm:py-2.5 rounded-xl font-bold hover:bg-blue-700 transition flex items-center gap-2 text-sm shadow-lg"><Check size={16}/> Duyệt</button>
-                                            <button onClick={() => {
-                                                onUpdateStatus(printItem.id, STATUSES.REJECTED);
-                                                setPrintItem(null);
-                                            }} className="bg-red-50 text-red-600 px-4 py-2 sm:py-2.5 rounded-xl font-bold hover:bg-red-600 hover:text-white transition flex items-center gap-2 text-sm border border-red-100"><X size={16}/> Từ chối</button>
-                                        </>
-                                    )}
-                                    {showApproveButtons && printItem.status === STATUSES.WAITING_ACC && canApproveKT && (
-                                        <>
-                                            <button onClick={() => {
-                                                onUpdateStatus(printItem.id, STATUSES.WAITING_PRINT);
-                                                setPrintItem(null);
-                                            }} className="bg-blue-600 text-white px-4 py-2 sm:py-2.5 rounded-xl font-bold hover:bg-blue-700 transition flex items-center gap-2 text-sm shadow-lg"><Check size={16}/> Duyệt</button>
-                                            <button onClick={() => {
-                                                onUpdateStatus(printItem.id, STATUSES.REJECTED);
-                                                setPrintItem(null);
-                                            }} className="bg-red-50 text-red-600 px-4 py-2 sm:py-2.5 rounded-xl font-bold hover:bg-red-600 hover:text-white transition flex items-center gap-2 text-sm border border-red-100"><X size={16}/> Từ chối</button>
-                                        </>
-                                    )}
-                                    {showApproveButtons && printItem.status === STATUSES.APPROVED && canPay && (
-                                        <button 
-                                            onClick={() => { 
-                                                let c = '';
-                                                try {
-                                                    const p = typeof printItem.reason === 'string' ? JSON.parse(printItem.reason || '{}') : (printItem.reason || {});
-                                                    p.project = printItem.project_name || p.project;
-                                                    c = typeof getTransferContent === 'function' ? getTransferContent(p) : (printItem.project_name || '');
-                                                } catch(e) { c = printItem.project_name || ''; }
-                                                
-                                                const unaccented = String(c || '').normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D");
-                                                setQrTransferContent(unaccented);
-                                                setPrintItem(null);
-                                                setTimeout(() => {
-                                                    setQrPaymentModal(printItem); 
-                                                    setActiveQrIndex(null); 
-                                                }, 100);
-                                            }} 
-                                            className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 sm:px-5 py-2 sm:py-2.5 rounded-xl font-bold transition flex items-center gap-2 text-sm shadow-lg shadow-indigo-600/20"
-                                        >
-                                            <Coins size={16}/> Tiến hành thanh toán
-                                        </button>
-                                    )}
-                                    <button 
-                                        onClick={() => window.print()}
-                                        className="bg-blue-600 hover:bg-blue-700 text-white px-4 sm:px-6 py-2 sm:py-2.5 rounded-xl font-bold transition flex items-center gap-2 text-sm shadow-lg shadow-blue-600/25"
-                                        title="In toàn bộ phiếu và các trang giải trình đính kèm"
-                                    >
-                                        <Printer size={16} /> 
-                                        {Array.isArray(printItem.parsed?.explanationFiles) && printItem.parsed.explanationFiles.length > 0 
-                                            ? 'In Phiếu & Giải Trình (A4)' 
-                                            : 'In Phiếu (A4)'}
-                                    </button>
-                                    <button 
-                                        onClick={() => setPrintItem(null)} 
-                                        className="p-2 bg-slate-800 rounded-xl text-slate-400 hover:text-white transition"
-                                    >
-                                        <X size={18} />
-                                    </button>
-                                </div>
-                            </header>
-
-                            <div className="p-4 sm:p-8 bg-slate-100 max-h-[75vh] overflow-y-auto custom-scrollbar flex flex-col items-center gap-6 print:block print:p-0 print:bg-white print:max-h-none print:overflow-visible">
-                                <style>{`
-                                    /* Bỏ qua cache globals.css bằng bộ chọn có độ ưu tiên cao */
-                                    .print-area.document-view, .print-area.document-view * {
-                                        font-family: 'Times New Roman', Times, serif;
-                                    }
-                                    @media print { 
-                                        @page { size: ${printItem.parsed?.docType === 'TTL' || printItem.parsed?.docType === 'DNTUCH' ? 'landscape' : 'portrait'}; margin: 10mm; } 
-                                        .print-area div.signature-wrapper {
-                                            height: 96px !important;
-                                            min-height: 96px !important;
-                                            display: flex !important;
-                                        }
-                                        .print-area div.signature-text {
-                                            font-family: 'Allura', cursive !important;
-                                            color: #1d4ed8 !important;
-                                            -webkit-print-color-adjust: exact !important;
-                                            print-color-adjust: exact !important;
-                                        }
-                                        .print-page-break {
-                                            page-break-before: always !important;
-                                            break-before: page !important;
-                                            display: block !important;
-                                            width: 100% !important;
-                                            margin: 0 !important;
-                                            padding: 0 !important;
-                                        }
-                                        .print-page-break img {
-                                            max-width: 100% !important;
-                                            height: auto !important;
-                                        }
-                                    }
-                                `}</style>
-                                <div className={`print-area document-view bg-white p-4 sm:p-10 shadow-md border border-slate-200 w-full ${printItem.parsed?.docType === 'TTL' || printItem.parsed?.docType === 'DNTUCH' ? 'max-w-[1250px]' : 'max-w-[1100px]'} text-[18px] text-black mx-auto print:max-w-none print:w-full print:border-none print:shadow-none print:p-0 print:m-0`}>
-                                    {(() => {
-                                        const parsedData = (printItem.parsed && typeof printItem.parsed === 'object') ? printItem.parsed : {};
-                                        const isMaterialOrder = printItem.doc_type === 'Đơn Vật Tư' || parsedData.docType === 'Đơn Vật Tư';
-
-                                        if (isMaterialOrder) {
-                                            const parseItemDetails = (item) => {
-                                                if (!item || typeof item !== 'object') {
-                                                    return { name: String(item || ''), colorCode: '', unit: '', qty: 0, price: 0, total: 0, note: '' };
-                                                }
-                                                let name = typeof item.name === 'string' ? item.name : (typeof item.content === 'string' ? item.content : '');
-                                                let colorCode = item.colorCode || item.color_code || '';
-                                                let unit = item.unit || item.dvt || '';
-                                                let qty = item.quantity || item.qty || item.sl || 0;
-                                                let price = item.price || 0;
-                                                let total = item.total || item.amount || 0;
-                                                let note = typeof item.note === 'string' ? item.note : '';
-
-                                                if (typeof item.content === 'string') {
-                                                    const nameMatch = item.content.match(/- Tên vật tư:\s*([^\n]+)/);
-                                                    if (nameMatch) name = nameMatch[1].trim();
-
-                                                    const colorMatch = item.content.match(/- Mã màu:\s*([^\n]+)/);
-                                                    if (colorMatch) colorCode = colorMatch[1].trim();
-
-                                                    const unitMatch = item.content.match(/- Đơn vị:\s*([^\n]+)/);
-                                                    if (unitMatch) unit = unitMatch[1].trim();
-
-                                                    const slMatch = item.content.match(/- SL:\s*([^\n]+)/);
-                                                    if (slMatch) qty = slMatch[1].trim();
-
-                                                    const priceMatch = item.content.match(/- Đơn giá:\s*([^\n]+)/);
-                                                    if (priceMatch) price = priceMatch[1].trim();
-                                                }
-
-                                                const qtyNum = parseFloat(qty) || 0;
-                                                const priceNum = typeof price === 'number' ? price : (parseFloat(String(price).replace(/[^0-9.]/g, '')) || 0);
-                                                const totalNum = total ? (parseFloat(total) || 0) : (qtyNum * priceNum);
-
-                                                return { 
-                                                    name: String(name || ''), 
-                                                    colorCode: String(colorCode || ''), 
-                                                    unit: String(unit || ''), 
-                                                    qty: qtyNum, 
-                                                    price: priceNum, 
-                                                    total: totalNum, 
-                                                    note: String(note || '') 
-                                                };
-                                            };
-
-                                            const filterValidItems = (itemsList) => {
-                                                if (!Array.isArray(itemsList)) return [];
-                                                return itemsList.map(it => parseItemDetails(it)).filter(it => it.qty > 0 || it.total > 0 || it.name);
-                                            };
-
-                                            let categories = [];
-                                            let flatItems = [];
-
-                                            if (Array.isArray(parsedData.items) && parsedData.items.length > 0 && Array.isArray(parsedData.items[0]?.items)) {
-                                                categories = parsedData.items.map(cat => ({
-                                                    name: String(cat?.categoryName || cat?.name || 'HỆ VẬT TƯ'),
-                                                    items: filterValidItems(cat?.items)
-                                                })).filter(cat => cat.items.length > 0);
-                                            } else if (Array.isArray(parsedData.items)) {
-                                                flatItems = filterValidItems(parsedData.items);
-                                            }
-
-                                            let subtotal = 0;
-                                            if (categories.length > 0) {
-                                                subtotal = categories.reduce((sum, cat) => sum + cat.items.reduce((s, it) => s + it.total, 0), 0);
-                                            } else if (flatItems.length > 0) {
-                                                subtotal = flatItems.reduce((sum, it) => sum + it.total, 0);
-                                            }
-
-                                            const vat = Math.round(subtotal * 0.08);
-                                            const totalAfterTax = subtotal > 0 ? (subtotal + vat) : (parseFloat(printItem.total_amount || parsedData.totalAmount) || 0);
-                                            const reasonStr = typeof printItem.reason === 'string' ? printItem.reason : '';
-                                            const orderPhaseStr = String(parsedData.orderPhase || printItem.orderPhase || (reasonStr ? reasonStr.match(/(?:ĐỢT|Đợt)\s*\d+/i)?.[0] : '') || '');
-                                            const displayRecipient = typeof printItem.recipient === 'string' ? printItem.recipient : (parsedData.recipient || parsedData.supplier || '');
-
-                                            return (
-                                                <div className="font-serif text-black leading-relaxed">
-                                                    {/* Header Title */}
-                                                    <div className="text-center mb-6 border-b-2 border-black pb-4">
-                                                        <h2 className="text-2xl sm:text-3xl font-black uppercase tracking-wide">
-                                                            ĐƠN ĐẶT HÀNG VẬT TƯ SƠN NƯỚC {orderPhaseStr.toUpperCase()}
-                                                        </h2>
-                                                        <h3 className="text-lg font-bold uppercase mt-1">
-                                                            {displayRecipient}
-                                                        </h3>
-                                                    </div>
-
-                                                    {/* Metadata */}
-                                                    <div className="grid grid-cols-2 gap-x-8 gap-y-2 text-sm sm:text-base mb-6 border-b border-black pb-4">
-                                                        <p><strong>DỰ ÁN:</strong> <span className="font-bold uppercase">{String(printItem.project_name || parsedData.project || '-')}</span></p>
-                                                        <p><strong>NGÀY ĐẶT:</strong> {formatDateVN(parsedData.date || printItem.created_at)}</p>
-                                                        <p><strong>ĐỊA CHỈ:</strong> {String(parsedData.address || 'aaa')}</p>
-                                                        <p><strong>ĐỢT ĐẶT HÀNG:</strong> {orderPhaseStr || 'ĐỢT 1'}</p>
-                                                        <p><strong>HẠNG MỤC:</strong> <span className="font-bold">SƠN NƯỚC</span></p>
-                                                        <p><strong>NGƯỜI NHẬN HÀNG:</strong> {String(displayRecipient || 'aaa')}</p>
-                                                    </div>
-
-                                                    {/* Table */}
-                                                    <table className="w-full border-collapse border border-black text-xs sm:text-sm">
-                                                        <thead>
-                                                            <tr className="bg-slate-100 text-black border-b border-black font-bold uppercase">
-                                                                <th className="border border-black p-2 text-center w-10">STT</th>
-                                                                <th className="border border-black p-2 text-left">Chủng loại vật tư sơn nước</th>
-                                                                <th className="border border-black p-2 text-center w-28">Mã màu</th>
-                                                                <th className="border border-black p-2 text-center w-20">ĐVT</th>
-                                                                <th className="border border-black p-2 text-center w-20">Số lượng</th>
-                                                                {!hidePrices && <th className="border border-black p-2 text-right w-28">Đơn giá</th>}
-                                                                {!hidePrices && <th className="border border-black p-2 text-right w-32">Thành tiền</th>}
-                                                                <th className="border border-black p-2 text-left w-32">Ghi chú</th>
-                                                            </tr>
-                                                        </thead>
-                                                        <tbody>
-                                                            {categories.length > 0 ? (
-                                                                categories.map((cat, catIdx) => {
-                                                                    let runningStt = 1;
-                                                                    return (
-                                                                        <React.Fragment key={catIdx}>
-                                                                            <tr className="bg-slate-200/80 font-black border-y border-black">
-                                                                                <td colSpan={hidePrices ? 6 : 8} className="p-2 text-left uppercase font-bold">
-                                                                                    {cat.name}
-                                                                                </td>
-                                                                            </tr>
-                                                                            {cat.items.map((item, itemIdx) => (
-                                                                                <tr key={itemIdx} className="border-b border-black">
-                                                                                    <td className="border border-black p-2 text-center">{runningStt++}</td>
-                                                                                    <td className="border border-black p-2 font-bold">{item.name}</td>
-                                                                                    <td className="border border-black p-2 text-center">{item.colorCode || '-'}</td>
-                                                                                    <td className="border border-black p-2 text-center">{item.unit || '-'}</td>
-                                                                                    <td className="border border-black p-2 text-center font-bold">{item.qty ? formatCurrency(item.qty).replace(' ₫', '') : '-'}</td>
-                                                                                    {!hidePrices && <td className="border border-black p-2 text-right">{item.price ? formatCurrency(item.price) : '-'}</td>}
-                                                                                    {!hidePrices && <td className="border border-black p-2 text-right font-bold">{formatCurrency(item.total)}</td>}
-                                                                                    <td className="border border-black p-2 text-left text-xs">{item.note || '-'}</td>
-                                                                                </tr>
-                                                                            ))}
-                                                                        </React.Fragment>
-                                                                    );
-                                                                })
-                                                            ) : (
-                                                                flatItems.map((item, itemIdx) => (
-                                                                    <tr key={itemIdx} className="border-b border-black">
-                                                                        <td className="border border-black p-2 text-center">{itemIdx + 1}</td>
-                                                                        <td className="border border-black p-2 font-bold">{item.name}</td>
-                                                                        <td className="border border-black p-2 text-center">{item.colorCode || '-'}</td>
-                                                                        <td className="border border-black p-2 text-center">{item.unit || '-'}</td>
-                                                                        <td className="border border-black p-2 text-center font-bold">{item.qty ? formatCurrency(item.qty).replace(' ₫', '') : '-'}</td>
-                                                                        {!hidePrices && <td className="border border-black p-2 text-right">{item.price ? formatCurrency(item.price) : '-'}</td>}
-                                                                        {!hidePrices && <td className="border border-black p-2 text-right font-bold">{formatCurrency(item.total)}</td>}
-                                                                        <td className="border border-black p-2 text-left text-xs">{item.note || '-'}</td>
-                                                                    </tr>
-                                                                ))
-                                                            )}
-                                                        </tbody>
-                                                        {!hidePrices && (
-                                                            <tfoot className="border-t-2 border-black font-bold">
-                                                                <tr>
-                                                                    <td colSpan={5} className="border border-black p-2 text-right uppercase text-xs font-black">TỔNG TRƯỚC THUẾ:</td>
-                                                                    <td colSpan={2} className="border border-black p-2 text-right font-black">{formatCurrency(subtotal)}</td>
-                                                                    <td className="border border-black p-2"></td>
-                                                                </tr>
-                                                                <tr>
-                                                                    <td colSpan={5} className="border border-black p-2 text-right uppercase text-xs font-black">THUẾ VAT (8%):</td>
-                                                                    <td colSpan={2} className="border border-black p-2 text-right font-black">{formatCurrency(vat)}</td>
-                                                                    <td className="border border-black p-2"></td>
-                                                                </tr>
-                                                                <tr className="bg-slate-100 font-black text-base">
-                                                                    <td colSpan={5} className="border border-black p-2 text-right uppercase text-xs">TỔNG SAU THUẾ:</td>
-                                                                    <td colSpan={2} className="border border-black p-2 text-right font-black text-blue-900">{formatCurrency(totalAfterTax)}</td>
-                                                                    <td className="border border-black p-2"></td>
-                                                                </tr>
-                                                            </tfoot>
-                                                        )}
-                                                    </table>
-
-                                                    {/* Signatures */}
-                                                    <div className="mt-12 grid grid-cols-2 text-center text-sm font-bold print:mt-10">
-                                                        <div>
-                                                            <p className="uppercase font-bold">ĐẠI DIỆN KHÁCH HÀNG</p>
-                                                            <p className="font-normal italic text-xs text-slate-600 mt-1">(Ký và ghi rõ họ tên)</p>
-                                                        </div>
-                                                        <div>
-                                                            <p className="uppercase font-bold">NGƯỜI LẬP ĐƠN</p>
-                                                            <p className="font-normal italic text-xs text-slate-600 mt-1">(Ký và ghi rõ họ tên)</p>
-                                                            <p className="mt-16 font-bold">{printItem.created_by || currentUser?.full_name || 'Admin'}</p>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            );
-                                        }
-
-                                        const docType = parsedData.docType || printItem.doc_type || 'DNTT';
-                                        const isTTL = docType === 'TTL' || docType === 'DNTUCH';
-                                        const dateParts = getPrintDateComponents(parsedData.date || printItem.created_at);
-                                        const bankAccNum = String(parsedData.bankAccountNumber || '').trim().replace(/\s/g, '');
-                                        const bankName = String(parsedData.bankName || '');
-                                        const bankAccName = String(parsedData.bankAccountName || printItem.recipient || '');
-                                        const displayProject = typeof parsedData.project === 'string' ? parsedData.project : (parsedData.project?.name || printItem.project_name || '-');
-                                        const displayRecipient = typeof parsedData.recipient === 'string' ? parsedData.recipient : (parsedData.recipient?.name || printItem.recipient || '-');
-
-                                        return (
-                                            <div>
-                                                {/* Alert Hồ sơ giải trình đính kèm (ẩn khi in ra giấy) */}
-                                                {Array.isArray(parsedData.explanationFiles) && parsedData.explanationFiles.length > 0 && (
-                                                    <div className="mb-6 p-4 bg-blue-50/90 border-2 border-blue-200 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 font-sans print:hidden shadow-sm">
-                                                        <div className="flex items-center gap-3">
-                                                            <div className="p-2.5 bg-blue-600 text-white rounded-xl shrink-0 shadow-sm">
-                                                                <FileText size={20} />
-                                                            </div>
-                                                            <div>
-                                                                <p className="font-black text-blue-950 text-sm">Hồ Sơ / File PDF Giải Trình Đính Kèm ({parsedData.explanationFiles.length} file)</p>
-                                                                <p className="text-xs text-blue-800">Các trang giải trình đã được nạp sẵn ở bên dưới phiếu. Nhấn <strong>[In Phiếu & Giải Trình (A4)]</strong> để in toàn bộ một lần.</p>
-                                                            </div>
-                                                        </div>
-                                                        <div className="flex flex-wrap items-center gap-2">
-                                                            {parsedData.explanationFiles.map((file, idx) => (
-                                                                <a
-                                                                    key={idx}
-                                                                    href={file.url}
-                                                                    target="_blank"
-                                                                    rel="noreferrer"
-                                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-blue-300 rounded-xl text-xs font-bold text-blue-900 hover:bg-blue-100 transition shadow-sm"
-                                                                    title={`Mở file gốc: ${file.name}`}
-                                                                >
-                                                                    <ExternalLink size={12} className="text-blue-500 shrink-0" />
-                                                                    <span className="max-w-[140px] truncate">{file.name}</span>
-                                                                </a>
-                                                            ))}
-                                                        </div>
-                                                    </div>
-                                                )}
-
-                                                {/* Company Header */}
-                                                <div className="flex justify-between items-start mb-8 print:mb-2">
-                                                    <div className="text-center flex-1">
-                                                        <h1 className="font-bold text-[17px] uppercase tracking-wide">
-                                                            CÔNG TY TNHH TM XD TTNT QUỐC TẾ PHÚC KHANG
-                                                        </h1>
-                                                        <p className="text-[13px]">72/5 Trần Đình Xu, Phường Cô Giang, Q1, TP HCM</p>
-                                                    </div>
-                                                    {parsedData.paymentMethod === 'chuyen_khoan' && !isTTL && bankAccNum && bankName && (
-                                                        <div className="flex flex-col items-center p-2 border-2 border-dashed border-blue-200 rounded-xl bg-blue-50/50 print:border print:border-black print:bg-transparent print:p-1 w-28">
-                                                            <img 
-                                                                src={`https://img.vietqr.io/image/${getBankCodeForQR(bankName)}-${bankAccNum}-compact2.png?amount=${printItem.total_amount || 0}&accountName=${encodeURIComponent(bankAccName)}`} 
-                                                                alt="VietQR" 
-                                                                className="w-full h-auto object-contain rounded bg-white"
-                                                                onError={(e) => { e.target.onerror = null; e.target.style.display = 'none'; }}
-                                                            />
-                                                        </div>
-                                                    )}
-                                                </div>
-
-                                                {/* Title & Date */}
-                                                {isTTL ? (
-                                                    <div className="text-center mb-6 print:mb-2 mt-4 print:mt-2">
-                                                        <h2 className="text-2xl font-bold mb-2 uppercase">
-                                                            {docType === 'TTL' ? 'THANH TOÁN LƯƠNG' : (docType === 'DNTUCH' ? 'ĐỀ NGHỊ TẠM ỨNG CƠ HỮU' : 'THANH TOÁN CƠ HỮU')}
-                                                        </h2>
-                                                        <div className="text-[14px]">
-                                                            {`Ngày ${dateParts.day} Tháng ${dateParts.month} Năm ${dateParts.year}`}
-                                                        </div>
-                                                    </div>
-                                                ) : (
-                                                    <div className="text-center mb-6 print:mb-2">
-                                                        <h2 className="text-2xl font-bold mb-2 uppercase">
-                                                            {docType === 'DNTU' ? 'ĐỀ NGHỊ TẠM ỨNG' : 'ĐỀ NGHỊ THANH TOÁN'}
-                                                        </h2>
-                                                        <div className="text-[14px]">
-                                                            {`Ngày ${dateParts.day} Tháng ${dateParts.month} Năm ${dateParts.year}`}
-                                                        </div>
-                                                    </div>
-                                                )}
-
-                                                {/* Metadata */}
-                                                <div className="space-y-2 mb-6 print:mb-2">
-                                                    {isTTL ? (
-                                                        <>
-                                                            <div className="flex border-b border-dotted border-gray-400 pb-1 w-full max-w-[400px]">
-                                                                <span className="min-w-[120px]">Công trình:</span>
-                                                                <span>{displayProject}</span>
-                                                            </div>
-                                                            <div className="flex border-b border-dotted border-gray-400 pb-1 w-full max-w-[400px]">
-                                                                <span className="min-w-[120px]">Đối tượng:</span>
-                                                                <span>{typeof parsedData.department === 'string' ? parsedData.department : displayRecipient}</span>
-                                                            </div>
-                                                            <div className="flex border-b border-dotted border-gray-400 pb-1 w-full max-w-[400px]">
-                                                                <span className="min-w-[120px]">Ngày:</span>
-                                                                <span>{`${dateParts.day}/${dateParts.month}/${dateParts.year}`}</span>
-                                                            </div>
-                                                        </>
-                                                    ) : (
-                                                        <>
-                                                            <div className="flex border-b border-dotted border-gray-400 pb-1">
-                                                                <span className="font-bold min-w-[120px]">Đối tượng:</span>
-                                                                <span>{displayRecipient}</span>
-                                                            </div>
-                                                            <div className="flex border-b border-dotted border-gray-400 pb-1">
-                                                                <span className="font-bold min-w-[120px]">Công trình:</span>
-                                                                <span className="font-bold">{displayProject}</span>
-                                                            </div>
-                                                        </>
-                                                    )}
-                                                </div>
-
-                                                {/* Content Table */}
-                                                {isTTL ? (
-                                                    <div className="overflow-x-auto print:overflow-visible">
-                                                        <table className="w-full border-collapse border border-black mb-4 min-w-[900px] print:min-w-0">
-                                                            <thead>
-                                                                <tr>
-                                                                    <th className="border border-black p-2 text-center w-12 font-bold">STT</th>
-                                                                    <th className="border border-black p-2 text-center font-bold">Họ và Tên</th>
-                                                                    <th className="border border-black p-2 text-center font-bold">Tên thụ hưởng</th>
-                                                                    <th className="border border-black p-2 text-center w-36 font-bold">Số tài khoản</th>
-                                                                    <th className="border border-black p-2 text-center w-32 font-bold">Ngân hàng</th>
-                                                                    <th className="border border-black p-2 text-center w-32 font-bold">Số tiền</th>
-                                                                    <th className="border border-black p-2 text-center w-32 font-bold">Ghi chú</th>
-                                                                </tr>
-                                                            </thead>
-                                                            <tbody>
-                                                                {Array.isArray(parsedData.items) && parsedData.items.map((item, index) => {
-                                                                    const itemContent = typeof item?.content === 'object' ? (item.content?.name || JSON.stringify(item.content)) : String(item?.content || item?.name || '');
-                                                                    const itemBankAccName = typeof item?.bankAccountName === 'object' ? (item.bankAccountName?.name || '') : String(item?.bankAccountName || '');
-                                                                    const itemBankAccNum = String(item?.bankAccountNumber || '');
-                                                                    const itemBankName = getDisplayBankName(item?.bankName);
-                                                                    const itemNote = typeof item?.note === 'object' ? '' : String(item?.note || '');
-                                                                    return (
-                                                                        <tr key={index}>
-                                                                            <td className="border border-black p-2 text-center">{index + 1}</td>
-                                                                            <td className="border border-black p-2 whitespace-pre-wrap">{itemContent}</td>
-                                                                            <td className="border border-black p-2 uppercase break-all">{itemBankAccName}</td>
-                                                                            <td className="border border-black p-2 font-bold">{itemBankAccNum}</td>
-                                                                            <td className="border border-black p-2">{itemBankName}</td>
-                                                                            <td className="border border-black p-2 text-right font-medium">
-                                                                                {item?.amount ? formatCurrency(item.amount) : '-'}
-                                                                            </td>
-                                                                            <td className="border border-black p-2">{itemNote}</td>
-                                                                        </tr>
-                                                                    );
-                                                                })}
-                                                                <tr>
-                                                                    <td colSpan={5} className="border border-black p-2 font-bold text-center uppercase">Tổng cộng</td>
-                                                                    <td className="border border-black p-2 font-bold text-right text-[16px]">
-                                                                        {formatCurrency(printItem.total_amount)}
-                                                                    </td>
-                                                                    <td className="border border-black p-2"></td>
-                                                                </tr>
-                                                            </tbody>
-                                                        </table>
-                                                    </div>
-                                                ) : (
-                                                    <>
-                                                        <div className="mb-2 print:mb-1 font-bold uppercase">
-                                                            A. NỘI DUNG {docType === 'DNTU' ? 'TẠM ỨNG' : 'THANH TOÁN'}
-                                                        </div>
-                                                        <div className="overflow-x-auto print:overflow-visible">
-                                                            <table className="w-full border-collapse border border-black mb-4 min-w-[650px] print:min-w-0">
-                                                                <thead>
-                                                                    <tr>
-                                                                        <th className="border border-black p-2 text-center w-12 font-bold">STT</th>
-                                                                        <th className="border border-black p-2 text-center font-bold">Nội dung</th>
-                                                                        <th className="border border-black p-2 text-center w-36 font-bold">Thành tiền</th>
-                                                                        <th className="border border-black p-2 text-center w-36 font-bold">Ghi chú</th>
-                                                                    </tr>
-                                                                </thead>
-                                                                <tbody>
-                                                                    {(!Array.isArray(parsedData.items) || parsedData.items.length === 0) ? (
-                                                                        <tr>
-                                                                            <td className="border border-black p-2 text-center">1</td>
-                                                                            <td className="border border-black p-2 whitespace-pre-wrap">
-                                                                                {String(printItem.title || printItem.notes || (printItem.recipient ? `Thanh toán cho ${printItem.recipient}` : 'Chi phí'))}
-                                                                            </td>
-                                                                            <td className="border border-black p-2 text-right font-medium">
-                                                                                {formatCurrency(printItem.total_amount)}
-                                                                            </td>
-                                                                            <td className="border border-black p-2"></td>
-                                                                        </tr>
-                                                                    ) : (
-                                                                        parsedData.items.map((item, index) => {
-                                                                            const itemContent = typeof item?.content === 'object' ? (item.content?.name || JSON.stringify(item.content)) : String(item?.content || item?.name || '');
-                                                                            const itemNote = typeof item?.note === 'object' ? '' : String(item?.note || '');
-                                                                            return (
-                                                                                <tr key={index}>
-                                                                                    <td className="border border-black p-2 text-center">{index + 1}</td>
-                                                                                    <td className="border border-black p-2 whitespace-pre-wrap">{itemContent}</td>
-                                                                                    <td className="border border-black p-2 text-right font-medium">
-                                                                                        {item?.amount ? formatCurrency(item.amount) : '-'}
-                                                                                    </td>
-                                                                                    <td className="border border-black p-2">{itemNote}</td>
-                                                                                </tr>
-                                                                            );
-                                                                        })
-                                                                    )}
-                                                                    <tr>
-                                                                        <td colSpan={2} className="border border-black p-2 font-bold text-center">Tổng cộng</td>
-                                                                        <td className="border border-black p-2 font-bold text-right text-[16px]">
-                                                                            {formatCurrency(printItem.total_amount)}
-                                                                        </td>
-                                                                        <td className="border border-black p-2"></td>
-                                                                    </tr>
-                                                                </tbody>
-                                                            </table>
-                                                        </div>
-                                                    </>
-                                                )}
-
-                                                {/* Written Amount & Payment Method - Hide for TTL/DNTUCH */}
-                                                {!isTTL && (
-                                                    <>
-                                                        <div className="mb-6 print:mb-2 mt-4 print:mt-1">
-                                                            <span className="font-bold italic">Bằng chữ: </span>
-                                                            <span className="italic font-medium">{docSoTiengViet(Number(printItem.total_amount) || 0)}</span>
-                                                        </div>
-
-                                                        <div className="mb-2 print:mb-1 font-bold">B. HÌNH THỨC NHẬN TIỀN</div>
-                                                        <div className="flex gap-8 mb-4 print:mb-2 ml-4">
-                                                            <div className="flex items-center gap-2">
-                                                                <div className="w-4 h-4 border border-black flex justify-center items-center">
-                                                                    {parsedData.paymentMethod === 'tien_mat' ? '✓' : ''}
-                                                                </div>
-                                                                <span>Tiền mặt</span>
-                                                            </div>
-                                                            <div className="flex items-center gap-2">
-                                                                <div className="w-4 h-4 border border-black flex justify-center items-center">
-                                                                    {parsedData.paymentMethod === 'chuyen_khoan' ? '✓' : ''}
-                                                                </div>
-                                                                <span>Chuyển khoản</span>
-                                                            </div>
-                                                        </div>
-
-                                                        {parsedData.paymentMethod === 'chuyen_khoan' && (
-                                                            <div className="overflow-x-auto print:overflow-visible">
-                                                                <table className="w-full border-collapse border border-black mb-4 print:mb-2 min-w-[650px] print:min-w-0">
-                                                                    <thead>
-                                                                        <tr className="font-bold text-center">
-                                                                            <th className="border border-black p-2 w-1/4">Tên chủ tài khoản</th>
-                                                                            <th className="border border-black p-2 w-1/4">Số tài khoản</th>
-                                                                            <th className="border border-black p-2 w-1/4">Ngân hàng</th>
-                                                                            <th className="border border-black p-2 w-1/4">Chi nhánh</th>
-                                                                        </tr>
-                                                                    </thead>
-                                                                    <tbody>
-                                                                        <tr className="text-center">
-                                                                            <td className="border border-black p-2 break-all uppercase">{bankAccName || '-'}</td>
-                                                                            <td className="border border-black p-2 font-bold">{bankAccNum || '-'}</td>
-                                                                            <td className="border border-black p-2">{getDisplayBankName(bankName)}</td>
-                                                                            <td className="border border-black p-2">{String(parsedData.bankBranch || '-')}</td>
-                                                                        </tr>
-                                                                    </tbody>
-                                                                </table>
-                                                            </div>
-                                                        )}
-                                                    </>
-                                                )}
-
-                                                {/* Signatures Block */}
-                                                <div>
-                                                    <div className="grid grid-cols-4 gap-2 text-center font-bold text-[14px] mt-8 print:mt-2">
-                                                        {(() => {
-                                                            const creatorUsername = printItem.created_by || currentUser?.username;
-                                                            const creator = (currentUser?.username === creatorUsername ? currentUser : usersList?.find(u => u.username === creatorUsername)) || null;
-                                                            const isAdmin = creator?.role?.toUpperCase() === 'ADMIN' || creatorUsername === 'admin' || creatorUsername?.toUpperCase() === 'ADMIN';
-                                                            const roleLabel = docType === 'TTL' ? 'CHT' : 'NGƯỜI ĐỀ NGHỊ';
-
-                                                            if (isAdmin && creatorUsername === 'admin') {
-                                                                return (
-                                                                    <div className="flex flex-col items-center">
-                                                                        <div>{roleLabel}</div>
-                                                                        <div className="h-24 signature-wrapper flex items-center justify-center"></div>
-                                                                    </div>
-                                                                );
-                                                            }
-
-                                                            const fullName = typeof creator?.name === 'string' ? creator.name : (typeof creator?.full_name === 'string' ? creator.full_name : '');
-                                                            const sigName = fullName ? fullName.trim().split(' ').pop() : '';
-
-                                                            return (
-                                                                <div className="flex flex-col items-center">
-                                                                    <div>{roleLabel}</div>
-                                                                    <div className="h-24 signature-wrapper flex items-center justify-center">
-                                                                        {creator?.signature_url ? (
-                                                                            <img src={creator.signature_url} className="h-20 object-contain mix-blend-multiply" style={{ filter: 'grayscale(100%) contrast(300%) brightness(130%)' }} alt="Chữ ký" />
-                                                                        ) : sigName ? (
-                                                                            <div className="signature-text font-['Allura',_cursive] text-4xl text-blue-700 italic opacity-80" style={{ transform: 'rotate(-5deg)' }}>
-                                                                                {sigName}
-                                                                            </div>
-                                                                        ) : null}
-                                                                    </div>
-                                                                    {fullName && <div className="font-medium">{fullName}</div>}
-                                                                </div>
-                                                            );
-                                                        })()}
-                                                        <div className="flex flex-col items-center">
-                                                            <div>QS</div>
-                                                            <div className="h-24 signature-wrapper flex items-center justify-center">
-                                                                {parsedData.qs_signature ? (
-                                                                    <img src={parsedData.qs_signature} className="h-20 object-contain mix-blend-multiply" style={{ filter: 'grayscale(100%) contrast(300%) brightness(130%)' }} alt="Chữ ký QS" />
-                                                                ) : parsedData.qs_name ? (
-                                                                    <div className="signature-text font-['Allura',_cursive] text-4xl text-blue-700 italic opacity-80" style={{ transform: 'rotate(-5deg)' }}>
-                                                                        {String(parsedData.qs_name).trim().split(' ').pop()}
-                                                                    </div>
-                                                                ) : null}
-                                                            </div>
-                                                            {parsedData.qs_name && <div className="font-medium">{String(parsedData.qs_name)}</div>}
-                                                        </div>
-                                                        <div className="flex flex-col items-center">
-                                                            <div>THỦ QUỸ</div>
-                                                            <div className="h-24"></div>
-                                                        </div>
-                                                        <div className="flex flex-col items-center">
-                                                            <div>GIÁM ĐỐC</div>
-                                                            <div className="h-24"></div>
-                                                        </div>
-                                                    </div>
-                                                    {!isTTL && <div className="h-24"></div>}
-                                                </div>
-                                            </div>
-                                        );
-                                    })()}
-                                </div>
-
-                                {/* Các trang tài liệu / file PDF giải trình đính kèm hiển thị ngay bên dưới và in kèm 1 lần */}
-                                <ExplanationDocViewer files={printItem.parsed?.explanationFiles || []} />
-                            </div>
-                        </ErrorBoundary>
-                    </div>
-                </div>
-            )}
+            {printModal}
 
 
 
