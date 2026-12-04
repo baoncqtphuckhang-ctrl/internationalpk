@@ -636,6 +636,76 @@ export default function ApprovalWorkflow({
         setPrintItem({ ...item, reason: currentReason, parsed });
     };
 
+    // ===== Người in phiếu =====
+    const [printInfo, setPrintInfo] = useState(null); // { loading, name, at } của phiếu đang xem
+
+    const getUserDisplayName = (username) => {
+        const user = (usersList || []).find(u => u.username === username);
+        return user?.name || user?.full_name || username || '';
+    };
+
+    const parseReasonObject = (reason) => {
+        try {
+            const obj = typeof reason === 'string' ? JSON.parse(reason) : reason;
+            return obj && typeof obj === 'object' ? obj : null;
+        } catch (e) {
+            return null;
+        }
+    };
+
+    // Ghi người in vào phiếu (lưu trong reason). Đọc lại reason mới nhất từ DB để không ghi đè dữ liệu khác.
+    const recordPrint = async (item) => {
+        const entry = {
+            username: currentUser?.username || '',
+            name: currentUser?.name || currentUser?.full_name || currentUser?.username || '',
+            at: new Date().toISOString()
+        };
+        setPrintInfo({ name: entry.name, at: entry.at });
+        try {
+            const { data, error } = await supabase.from('approval_requests').select('reason').eq('id', item.id).single();
+            if (error) throw error;
+            const parsed = parseReasonObject(data?.reason);
+            if (!parsed) return; // phiếu cũ lưu lý do dạng chữ: không đụng vào
+            parsed.print_log = [...(Array.isArray(parsed.print_log) ? parsed.print_log : []), entry];
+            const reason = JSON.stringify(parsed);
+            onUpdateLocalDNTT?.(item.id, { reason });
+            setPrintItem(prev => prev && prev.id === item.id ? { ...prev, reason, parsed: { ...prev.parsed, print_log: parsed.print_log } } : prev);
+            const { error: saveError } = await supabase.from('approval_requests').update({ reason }).eq('id', item.id);
+            if (saveError) throw saveError;
+        } catch (e) {
+            console.warn('Không lưu được người in:', e);
+        }
+    };
+
+    useEffect(() => {
+        if (!printItem?.id) { setPrintInfo(null); return; }
+        const printLog = printItem.parsed?.print_log;
+        if (Array.isArray(printLog) && printLog.length > 0) {
+            setPrintInfo(printLog[printLog.length - 1]);
+            return;
+        }
+        if (![STATUSES.APPROVED, STATUSES.PAID, STATUSES.ACCOUNTED].includes(printItem.status) || printItem.doc_type === 'Đơn Vật Tư') {
+            setPrintInfo(null);
+            return;
+        }
+        // Phiếu in trước khi có print_log: lấy từ nhật ký hoạt động (lần chuyển sang "Approved" khi bấm "Chưa in")
+        let cancelled = false;
+        setPrintInfo({ loading: true });
+        (async () => {
+            const { data } = await supabase
+                .from('activity_logs')
+                .select('username, created_at')
+                .eq('module', 'Đề nghị thanh toán')
+                .like('description', `%(ID: ${printItem.id}) thành: ${STATUSES.APPROVED}`)
+                .order('created_at', { ascending: false })
+                .limit(1);
+            if (cancelled) return;
+            const log = data?.[0];
+            setPrintInfo(log ? { name: getUserDisplayName(log.username), at: log.created_at } : { name: '' });
+        })();
+        return () => { cancelled = true; };
+    }, [printItem?.id, printItem?.status, printItem?.parsed?.print_log?.length]);
+
     // Mở phiếu được yêu cầu từ nơi khác (vd: cột PDF ở Lịch sử chi tiền)
     useEffect(() => {
         if (!openPrintId) return;
@@ -980,7 +1050,10 @@ export default function ApprovalWorkflow({
                                         </button>
                                     )}
                                     <button 
-                                        onClick={() => window.print()}
+                                        onClick={() => {
+                                            window.print();
+                                            recordPrint(printItem);
+                                        }}
                                         className="bg-blue-600 hover:bg-blue-700 text-white px-4 sm:px-6 py-2 sm:py-2.5 rounded-xl font-bold transition flex items-center gap-2 text-sm shadow-lg shadow-blue-600/25"
                                         title="In toàn bộ phiếu và các trang giải trình đính kèm"
                                     >
@@ -997,6 +1070,16 @@ export default function ApprovalWorkflow({
                                     </button>
                                 </div>
                             </header>
+                            {printInfo && (
+                                <div className="bg-purple-50 border-b border-purple-200 text-purple-800 px-4 sm:px-6 py-2.5 text-sm font-medium flex items-center gap-2 no-print print:hidden">
+                                    <User size={16} />
+                                    {printInfo.loading
+                                        ? 'Đang tra người in...'
+                                        : printInfo.name
+                                            ? <span>Người in: <strong>{printInfo.name}</strong> — {formatDateTimeVN(printInfo.at)}</span>
+                                            : 'Phiếu đã in nhưng không có dữ liệu người in.'}
+                                </div>
+                            )}
 
                             <div className="p-4 sm:p-8 bg-slate-100 max-h-[75vh] overflow-y-auto custom-scrollbar flex flex-col items-center gap-6 print:block print:p-0 print:bg-white print:max-h-none print:overflow-visible">
                                 <style>{`

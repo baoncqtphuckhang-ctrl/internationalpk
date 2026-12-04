@@ -184,8 +184,8 @@ export default function RevenueCostReport({ projects = [], transactions = [], in
                                 <th className="p-2 border border-slate-300 w-12 sticky top-0 bg-[#1f4e79] z-10">STT</th>
                                 <th className="p-2 border border-slate-300 min-w-[200px] sticky top-0 bg-[#1f4e79] z-10">Công trình</th>
                                 <th className="p-2 border border-slate-300 sticky top-0 bg-[#1f4e79] z-10">CHT</th>
-                                <th className="p-2 border border-slate-300 sticky top-0 bg-[#1f4e79] z-10" title="Tiền về của tháng sau">Sản lượng trong tháng{outputMonth ? ` (tiền về ${formatMonthLabel(outputMonth)})` : ''}</th>
-                                <th className="p-2 border border-slate-300 sticky top-0 bg-[#1f4e79] z-10">Thực thu {periodLabel}</th>
+                                <th className="p-2 border border-slate-300 sticky top-0 bg-[#1f4e79] z-10 w-[130px] min-w-[130px]" title="Tiền về của tháng sau">Sản lượng trong tháng{outputMonth && <span className="block font-normal">(tiền về {formatMonthLabel(outputMonth)})</span>}</th>
+                                <th className="p-2 border border-slate-300 sticky top-0 bg-[#1f4e79] z-10 w-[130px] min-w-[130px]">Thực thu {periodLabel}</th>
                                 {COST_GROUPS.map(g => (<th key={g.id} className="p-2 border border-slate-300 sticky top-0 bg-[#1f4e79] z-10">{g.name}</th>))}
                                 <th className="p-2 border border-slate-300 sticky top-0 bg-[#1f4e79] z-10" title="Chi của mục Phân bổ chi phí văn phòng cùng tháng, chia theo tỷ lệ chi phí từng công trình. Không cộng vào Tổng chi phí">CP văn phòng{month ? ` ${periodLabel}` : ''}</th>
                                 <th className="p-2 border border-slate-300 sticky top-0 bg-[#1f4e79] z-10">Tổng chi phí</th>

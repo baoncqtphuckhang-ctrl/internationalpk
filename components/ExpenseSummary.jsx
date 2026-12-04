@@ -48,7 +48,7 @@ export default function ExpenseSummary({ projects, projectDetails = {}, transact
         return n;
     });
     const TOP_ROWS = [
-        { key: 'contract', label: 'Giá trị HĐ', color: 'text-sky-700', getValue: (p) => { const r = dashboardData.find(i => i.project === p); return r ? Math.round((r.totalContractAndPlhd || 0) / 1.08) : 0; } },
+        { key: 'contract', label: 'Giá trị HĐ', color: 'text-sky-700', getValue: (p) => { const r = dashboardData.find(i => i.project === p); return r ? (r.totalContractAndPlhd || 0) : 0; } },
         { key: 'advance', label: 'Tạm ứng', color: 'text-amber-600', getValue: (p) => { const r = dashboardData.find(i => i.project === p); return r ? (r.advanceValue || 0) : 0; } },
     ];
     const [costOpen, setCostOpen] = useState(true);
